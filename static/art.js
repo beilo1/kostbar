@@ -64,6 +64,7 @@ const artTones = {
 
 export function productArt(key) {
   const name = Object.hasOwn(artTones, key) ? key : 'bar';
-  return `<img class="product-art product-art--image" data-tone="${artTones[name]}"
-    src="/static/products/${name}.webp" width="175" height="155" alt="" decoding="async" draggable="false">`;
+  return `<span class="product-art" data-tone="${artTones[name]}">
+    <img src="/static/products/${name}.webp" alt="" decoding="async" draggable="false">
+  </span>`;
 }

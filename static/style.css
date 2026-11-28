@@ -167,7 +167,37 @@ small { font-size: .83em; }
 .product-card { min-width: 0; display: flex; flex-direction: column; text-align: left; padding: 0; background: var(--white); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
 .product-card:hover { border-color: #839574; }
 .product-card:active { transform: translateY(1px); }
-.product-art { width: 100%; height: clamp(76px, 8vw, 128px); display: block; }
+.product-art {
+  --art-dot: #bc975953;
+  display: flex; align-items: center; justify-content: center;
+  width: 100%; height: clamp(76px, 8vw, 128px);
+  background-color: #faf0e1;
+  background-image:
+    radial-gradient(circle at 10px 13px, var(--art-dot) 1px, transparent 1.7px),
+    radial-gradient(circle at 38px 7px, var(--art-dot) .7px, transparent 1.3px),
+    radial-gradient(circle at 63px 19px, var(--art-dot) 1.2px, transparent 1.8px),
+    radial-gradient(circle at 30px 30px, var(--art-dot) 1.1px, transparent 1.7px),
+    radial-gradient(circle at 5px 36px, var(--art-dot) .6px, transparent 1.2px),
+    radial-gradient(circle at 54px 33px, var(--art-dot) .6px, transparent 1.2px),
+    radial-gradient(circle at 78px 41px, var(--art-dot) .7px, transparent 1.3px),
+    radial-gradient(circle at 49px 46px, var(--art-dot) .9px, transparent 1.5px),
+    radial-gradient(circle at 14px 56px, var(--art-dot) 1.2px, transparent 1.8px),
+    radial-gradient(circle at 84px 61px, var(--art-dot) .9px, transparent 1.5px),
+    radial-gradient(circle at 60px 68px, var(--art-dot) 1.1px, transparent 1.7px),
+    radial-gradient(circle at 29px 74px, var(--art-dot) .6px, transparent 1.2px);
+  background-position: center;
+  background-size: 88px 83px;
+}
+.product-art[data-tone="sage"] { --art-dot: #80935045; background-color: #f1f1e3; }
+.product-art[data-tone="yellow"] { --art-dot: #c5963160; background-color: #f9f1dd; }
+.product-art[data-tone="gray"] { --art-dot: #878c8c50; background-color: #ebebeb; }
+.product-art > img {
+  display: block; max-width: 100%; max-height: 100%;
+  /* Blend the source image into the dotted backdrop at its edges. */
+  mask-image: linear-gradient(to right, transparent, #000 3%, #000 97%, transparent),
+              linear-gradient(to bottom, transparent, #000 3%, #000 97%, transparent);
+  mask-composite: intersect;
+}
 .product-info { display: grid; grid-template-columns: minmax(0,1fr) auto; grid-template-rows: minmax(32px, auto) auto; align-items: center; width: 100%; padding: 8px 9px 8px 12px; }
 .product-info strong { grid-column: 1/-1; font-size: 15px; line-height: 1.14; overflow-wrap: anywhere; }
 .product-price { font-size: 15px; color: var(--deep); font-weight: 820; white-space: nowrap; }
@@ -841,10 +871,6 @@ html:has(> .kiosk), .kiosk :is(.menu-area, .basket-body, #terms-dialog-content, 
   }
 }
 
-.product-art--image { object-fit: contain; background: #f5ecdb; }
-.product-art--image[data-tone="sage"] { background: #edf0e0; }
-.product-art--image[data-tone="yellow"] { background: #f8efd9; }
-.product-art--image[data-tone="gray"] { background: #eae9e6; }
 #editor:has(.product-editor-layout) { width: min(1000px, 94vw); }
 .product-editor-layout { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 20px; }
 .product-editor-fields { display: grid; align-content: start; gap: 12px; }
@@ -865,7 +891,7 @@ html:has(> .kiosk), .kiosk :is(.menu-area, .basket-body, #terms-dialog-content, 
   grid-template-rows: 63px 1fr; background: var(--white);
 }
 .product-option-tile .product-art { height: 63px; }
-.product-option-tile > span { padding: 5px 6px; font-size: 11px; line-height: 1.12; align-self: center; overflow-wrap: anywhere; }
+.product-option-tile > span:last-child { padding: 5px 6px; font-size: 11px; line-height: 1.12; align-self: center; overflow-wrap: anywhere; }
 .product-option input:checked + .product-option-tile { border-color: var(--deep); box-shadow: inset 0 0 0 1px var(--deep); }
 .product-editor-preview { margin: 0; }
 .product-editor-preview .product-card { width: min(175px, 100%); }
