@@ -12,6 +12,7 @@ from xml.etree import ElementTree
 from zipfile import ZipFile
 
 import finance
+import policy_documents
 import schema_migrations as schema
 import server
 import store
@@ -53,11 +54,66 @@ class PostgreSQLTests(unittest.TestCase):
             db.execute('DROP SCHEMA "' + self.namespace + '" CASCADE')
 
     def initialize(self):
-        store.initialize({}, ("a", "b"), server.terms_document(self.config))
+        store.initialize({}, ("a", "b"), policy_documents.terms_document(self.config))
 
     def person(self, db, card="synthetic-test-card"):
         return db.execute("INSERT INTO people (card,first,last,department,created) VALUES (%s,'Test','Person','R1',%s) RETURNING id",
                           (card, store.now())).fetchone()["id"]
+
+    def test_rc3_migration_and_terminal_order_preserve_product_assignments(self):
+        with self.connect() as db:
+            schema.migrate(db, schema.MIGRATIONS[:7])
+            db.execute("INSERT INTO terminals (id) VALUES ('a'),('b')")
+            db.execute("INSERT INTO settings VALUES ('catalog_seeded','1')")
+            products = [('cold', 'Limo', 'energy'), ('hot', 'Kaffee', 'coffee'),
+                        ('sweet', 'Oreo', 'cookie'), ('sweet', 'Prinzenrolle Schoko', 'cookie'),
+                        ('sweet', 'Maoam Himbeere', 'candy'), ('sweet', 'Fruchtbonbon', 'candy')]
+            ids = []
+            for category, name, icon in products:
+                ids.append(db.execute("""INSERT INTO products (category,name,cents,icon)
+                                         VALUES (%s,%s,100,%s) RETURNING id""",
+                                      (category, name, icon)).fetchone()["id"])
+            db.execute("INSERT INTO product_terminals SELECT id,'a' FROM products")
+            db.execute("INSERT INTO product_terminals VALUES (%s,'b')", (ids[1],))
+        self.initialize()
+        with self.connect() as db:
+            categories = [(p["id"], p["category"], p["icon"]) for p in store.available_products(db, "a")]
+            self.assertEqual(categories, list(zip(ids,
+                ('cold', 'hot', 'chocolate', 'chocolate', 'sweet', 'sweet'),
+                ('limo', 'coffee', 'oreo', 'double-biscuit', 'maoam', 'candy'))))
+            server.admin_operations.move_product(db, {"group": "drink", "id": ids[1], "neighbor": ids[0]}, "Test")
+            reordered = store.available_products(db, "a")
+            self.assertEqual([p["id"] for p in reordered[:2]], [ids[1], ids[0]])
+            self.assertEqual([p["id"] for p in store.available_products(db, "b")], [ids[1]])
+            self.assertEqual(store.price_cart(reordered, [(ids[0], 1, 100), (ids[1], 1, 100)], lambda: 0)["loyalty_delta"], 1)
+            with self.assertRaises(store.Problem) as rejected:
+                server.admin_operations.move_product(db, {"group": "drink", "id": ids[1], "neighbor": ids[2]}, "Test")
+            self.assertEqual(rejected.exception.status, 409)
+
+    def test_reversing_payments_and_corrections_is_idempotent_and_preserves_paypal_reference(self):
+        self.initialize()
+        with self.connect() as db:
+            person = self.person(db)
+            cash = finance.cash(db, person, "a", "a" * 32, 500)["entry"]
+            correction = store.entry(db, person, "correction", -125, "Test")
+            finance.paypal_prepare(db, person, "a", "b" * 32, 250)
+            payment = db.execute("SELECT id FROM paypal_requests WHERE person=%s", (person,)).fetchone()["id"]
+            finance.paypal_resolve(db, payment, "Test", cents=250, transaction="SYNTHETIC-42", key=b"test-key")
+            booking = finance.paypal_overview(db, "confirmed", 2**53 - 1)["payments"][0]["booking"]
+            self.assertEqual(store.balance(db, person), 625)
+            for original in (cash, correction, booking, cash):
+                server.admin_operations.reverse_booking(db, {"id": original, "note": "Teststorno"}, "Test")
+            self.assertEqual(store.balance(db, person), 0)
+            self.assertIsNone(store.pending_kiosk_booking(db, person))
+            rows = store.list_journal(db, person, 2**53 - 1)["entries"]
+            self.assertEqual(len(rows), 6)
+            self.assertEqual({r["reversed_kind"] for r in rows if r["kind"] == "reversal"}, {"payment", "correction"})
+            paypal = finance.paypal_overview(db, "confirmed", 2**53 - 1)["payments"][0]
+            self.assertEqual(paypal["transaction_ref"], "SYNTHETIC-42")
+            self.assertIsNotNone(paypal["reversed_by"])
+            self.assertEqual(db.execute("SELECT COUNT(*) AS count FROM monthly_sales").fetchone()["count"], 0)
+            with ZipFile(BytesIO(finance.balances_export(db, finance.local_date(datetime.now(timezone.utc))).content)) as xlsx:
+                self.assertIn("xl/worksheets/sheet1.xml", xlsx.namelist())
 
     def test_fresh_database_migrates_and_repeated_start_is_unchanged(self):
         self.initialize()
@@ -68,6 +124,35 @@ class PostgreSQLTests(unittest.TestCase):
         with self.connect() as db:
             self.assertEqual(schema.schema_status(db), before)
             self.assertEqual(db.execute("SELECT first FROM people WHERE id=%s", (person,)).fetchone()["first"], "Test")
+
+    def test_radius_notices_update_a_published_v38_document_once(self):
+        previous = server.App({}, self.config)
+        old_terms_body = store.terms_body(previous.terms).replace(
+            policy_documents.TERMINAL_WIFI_NOTICE, policy_documents.LEGACY_TERMINAL_WIFI_NOTICE
+        ) + "\n\n## Eigener Hinweis\nDie lokalen Kontaktdaten bleiben erhalten."
+        old_privacy_body = "## Eigener Datenschutzhinweis\nDie lokalen Angaben bleiben erhalten."
+        with self.connect() as db:
+            old_terms = store.publish_terms(db, old_terms_body, "test", previous.terms)
+            old_privacy = {**previous.privacy, "version": "privacy-v38", "template": False, "body": old_privacy_body}
+            store.publish_privacy(db, old_privacy, "test", previous.privacy)
+            db.execute("DELETE FROM settings WHERE key IN ('terminal_wifi_notice_v2', 'terminal_wifi_privacy_notice_v1')")
+
+        upgraded = server.App({}, self.config)
+        new_body = store.terms_body(upgraded.terms)
+        self.assertEqual(new_body.count("## Netzzugang der Terminals"), 1)
+        self.assertEqual(new_body, old_terms_body.replace(policy_documents.LEGACY_TERMINAL_WIFI_NOTICE,
+                                                         policy_documents.TERMINAL_WIFI_NOTICE))
+        self.assertNotEqual(upgraded.terms["version"], old_terms["version"])
+        self.assertEqual(upgraded.privacy["body"],
+                         old_privacy_body + "\n\n## Netzzugang der Terminals\n" + policy_documents.TERMINAL_WIFI_PRIVACY_NOTICE)
+        repeated = server.App({}, self.config)
+        self.assertEqual(repeated.terms, upgraded.terms)
+        self.assertEqual(repeated.privacy, upgraded.privacy)
+        with self.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) AS total FROM terms_versions WHERE version=%s",
+                                        (old_terms["version"],)).fetchone()["total"], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) AS total FROM privacy_versions WHERE version=%s",
+                                        (old_privacy["version"],)).fetchone()["total"], 1)
 
     def test_unversioned_v35_schema_keeps_accounts_and_balances(self):
         with self.connect() as db:
@@ -143,6 +228,7 @@ class PostgreSQLTests(unittest.TestCase):
         with self.connect() as db:
             person = self.person(db)
             store.accept_policies(db, person, app.version, app.privacy["version"], terminal.id)
+            db.execute("INSERT INTO manual_credentials (person,pin_hash) VALUES (%s,'fixture')", (person,))
             product = store.available_products(db, terminal.id)[0]
         terminal.kiosk = {"token": "browser", "seen": server.monotonic()}
         app.clear_kiosk(terminal)
@@ -191,8 +277,8 @@ class PostgreSQLTests(unittest.TestCase):
 
         app = server.App({}, self.config)
         self.assertIn(previous["body"], app.privacy["body"])
-        self.assertIn(server.LOYALTY_PRIVACY_NOTICE, app.privacy["body"])
-        self.assertIn(server.LOYALTY_ADMIN_PRIVACY_NOTICE, app.privacy["body"])
+        self.assertIn(policy_documents.LOYALTY_PRIVACY_NOTICE, app.privacy["body"])
+        self.assertIn(policy_documents.LOYALTY_ADMIN_PRIVACY_NOTICE, app.privacy["body"])
         self.assertNotEqual(app.privacy["version"], previous["version"])
         self.assertEqual(server.App({}, self.config).privacy, app.privacy)
         with self.connect() as db:
@@ -465,6 +551,205 @@ class PostgreSQLTests(unittest.TestCase):
                             "until": float("inf"), "max": float("inf")}
         return {"kk_admin": name}
 
+    def test_admin_account_pages_sort_across_pages_and_keep_global_balances(self):
+        app = server.App({}, self.config)
+        admin = self.feature_admin(app, "cashier", False)
+        with self.connect() as db:
+            db.execute("""INSERT INTO people (card,first,last,department,created)
+                          SELECT 'test-card-' || n, 'Anna', 'Ährens', 'R ' || n, %s
+                          FROM generate_series(1, 120) n""", (store.now(),))
+            person = db.execute("SELECT id FROM people WHERE department='R 2'").fetchone()["id"]
+            store.accept_policies(db, person, app.version, app.privacy["version"], "a")
+            db.execute("INSERT INTO carried_balances (person,cents) VALUES (%s,-700)", (person,))
+            store.entry(db, person, "payment", 200)
+            db.execute("""UPDATE people SET active=0,closed_at=%s WHERE department='R 3'""", (store.now(),))
+            credit = db.execute("SELECT id FROM people WHERE department='R 120'").fetchone()["id"]
+            store.entry(db, credit, "payment", 900)
+
+        def read(endpoint, **query):
+            return app.route(None, "GET", "/api/admin/" + endpoint,
+                             {key: [str(value)] for key, value in query.items()}, {}, admin)[0]
+
+        self.assertEqual(read("summary"), {"outstanding": 500, "credit": 900, "active": 119})
+        self.assertNotIn("people", read("sites"))
+        self.assertNotIn("people", read("products"))
+        first = read("people", sort="department", search="ANNA ährens")
+        second = read("people", sort="department", page=2)
+        final = read("people", sort="department", page=3)
+        self.assertEqual([len(result["people"]) for result in (first, second, final)], [50, 50, 20])
+        self.assertEqual([row["department"] for result in (first, second, final) for row in result["people"]],
+                         [f"R {number}" for number in range(1, 121)])
+        self.assertTrue(first["has_next"])
+        self.assertFalse(final["has_next"])
+        self.assertTrue(first["people"][1]["terms_current"])
+        self.assertNotIn("consents", first["people"][1])
+        self.assertNotIn("card", first["people"][1])
+        self.assertEqual(read("people", sort="balance")["people"][0]["balance"], -500)
+        self.assertEqual(read("people", sort="balance", direction="descending")["people"][0]["balance"], 900)
+        self.assertEqual(read("people", search="%")["people"], [])
+        with ZipFile(BytesIO(read("export-balances").content)) as workbook:
+            self.assertIn("R 120", workbook.read("xl/sharedStrings.xml").decode())
+        options = read("account-options", search="ährens r 120")
+        self.assertEqual(options["people"], [{"id": credit, "first": "Anna", "last": "Ährens", "department": "R 120"}])
+        self.assertEqual(len(read("account-options", page=2)["people"]), 50)
+        with self.assertRaises(store.Problem) as invalid:
+            read("people", sort="created")
+        self.assertEqual(invalid.exception.status, 400)
+
+    def test_admin_journal_hides_reversal_rows_by_default(self):
+        app = server.App({}, self.config)
+        admin = self.feature_admin(app, "cashier", False)
+        with self.connect() as db:
+            person = self.person(db)
+            purchase = store.entry(db, person, "purchase", -150, terminal="a")
+            reversal = store.entry(db, person, "reversal", 150, reverses=purchase, terminal="a")
+
+        def journal(query):
+            return app.route(None, "GET", "/api/admin/journal", query, {}, admin)[0]["entries"]
+
+        hidden = journal({})
+        self.assertEqual([(entry["id"], entry["reversed_by"]) for entry in hidden], [(purchase, reversal)])
+        self.assertEqual([entry["id"] for entry in journal({"reversals": ["1"]})], [reversal, purchase])
+        self.assertEqual([entry["id"] for entry in journal({"reversals": ["0"]})], [purchase])
+        export, _ = app.route(None, "GET", "/api/admin/export-account", {"person": [str(person)]}, {}, admin)
+        with ZipFile(BytesIO(export.content)) as workbook:
+            self.assertIn("Storno", workbook.read("xl/sharedStrings.xml").decode())
+        with self.connect() as db:
+            self.assertEqual(store.balance(db, person), 0)
+
+    def test_closing_an_account_ends_kiosk_session_only_after_commit(self):
+        app = server.App({}, self.config)
+        admin = self.feature_admin(app, "cashier", False)
+        with self.connect() as db:
+            person = self.person(db)
+            db.execute("INSERT INTO manual_credentials VALUES (%s,%s)", (person, "test-pin-hash"))
+        terminal = app.terminals["a"]
+        terminal.kiosk = {"stage": "shop", "user": person}
+        terminal.capture = {"person": person}
+
+        def close_account():
+            return app.route(None, "POST", "/api/admin/close-account", {}, {"id": person}, admin)
+
+        with patch("store.audit", side_effect=RuntimeError("synthetic audit failure")):
+            with self.assertRaisesRegex(RuntimeError, "synthetic audit failure"):
+                close_account()
+        with self.connect() as db:
+            self.assertIsNone(db.execute("SELECT closed_at FROM people WHERE id=%s", (person,)).fetchone()["closed_at"])
+            self.assertIsNotNone(db.execute("SELECT 1 FROM manual_credentials WHERE person=%s", (person,)).fetchone())
+        self.assertEqual(terminal.kiosk["stage"], "shop")
+        self.assertIsNotNone(terminal.capture)
+
+        clear_kiosk = app.clear_kiosk
+
+        def check_committed(site, notice):
+            with self.connect() as db:
+                self.assertIsNotNone(db.execute("SELECT closed_at FROM people WHERE id=%s", (person,)).fetchone()["closed_at"])
+                self.assertIsNone(db.execute("SELECT 1 FROM manual_credentials WHERE person=%s", (person,)).fetchone())
+            clear_kiosk(site, notice)
+
+        with patch.object(app, "clear_kiosk", side_effect=check_committed) as invalidation:
+            self.assertEqual(close_account(), ({}, None))
+        invalidation.assert_called_once()
+        self.assertEqual(terminal.kiosk["stage"], "idle")
+        self.assertIsNone(terminal.capture)
+
+    def test_manually_created_account_requires_policies_card_and_new_pin(self):
+        app = server.App({}, {**self.config, "self_registration": False})
+        admin = self.feature_admin(app, "cashier", False)
+        path = "/api/admin/person-create"
+        start_pin = {"pin": "0123", "pin_confirmation": "0123"}
+        enrollment = {"first": "Lena", "last": "Beispiel", "department": "R2", **start_pin}
+        with self.assertRaises(store.Problem) as auth:
+            app.route(None, "POST", path, {}, enrollment, {})
+        self.assertEqual(auth.exception.status, 401)
+        person = app.route(None, "POST", path, {}, enrollment, admin)[0]["id"]
+        target = app.terminals["a"]
+        target.kiosk = {"token": "browser", "seen": server.monotonic()}
+        app.clear_kiosk(target)
+        uid, used_uid = "04030201", "04030202"
+        with self.connect() as db:
+            self.person(db, app.card_digest(used_uid))
+            account = app.account(db, person=person)
+            self.assertIsNone(account["card"])
+            self.assertTrue(account["pin_temporary"])
+            self.assertFalse(account["accepted"])
+            self.assertNotEqual(account["pin_hash"], start_pin["pin"])
+            audit = db.execute("SELECT new_state FROM audit WHERE person=%s", (person,)).fetchone()
+            self.assertNotIn(start_pin["pin"], audit["new_state"])
+
+        def post(action, values=None):
+            return app.kiosk_route(target, "POST", "/api/kiosk/" + action,
+                                   {"visit": target.kiosk["visit"], **(values or {})}, {"kk_kiosk": "browser"})[0]
+
+        def scan(card):
+            target.kiosk["seen"] = server.monotonic()
+            app.scan(target, card)
+
+        post("manual-start")
+        self.assertEqual(post("manual-search", {"query": "Beispiel"})["people"][0]["id"], person)
+        self.assertEqual(post("manual-login", {"id": person, "pin": start_pin["pin"]})["stage"], "consent")
+        scan(uid)
+        self.assertEqual(target.kiosk["stage"], "consent")
+        self.assertEqual(post("accept-terms", {"accepted": True, "version": app.version,
+                                              "privacy_version": app.privacy["version"]})["stage"], "card-setup")
+        with self.assertRaises(store.Problem):
+            post("pin-setup", {"pin": "4321", "pin_confirmation": "4321"})
+        scan(used_uid)
+        self.assertEqual(target.kiosk["stage"], "card-setup")
+        self.assertIn("bereits zugeordnet", target.kiosk["notice"])
+        scan(uid)
+        self.assertEqual(target.kiosk["stage"], "pin-setup")
+        post("logout")
+        scan(uid)
+        self.assertEqual(target.kiosk["stage"], "idle")
+        post("manual-start")
+        self.assertEqual(post("manual-login", {"id": person, "pin": start_pin["pin"]})["stage"], "pin-setup")
+        for invalid in (start_pin, {"pin": "4321", "pin_confirmation": "1234"}):
+            with self.assertRaises(store.Problem) as refused:
+                post("pin-setup", invalid)
+            self.assertEqual(refused.exception.status, 400)
+        self.assertEqual(post("pin-setup", {"pin": "4321", "pin_confirmation": "4321"})["stage"], "shop")
+        post("logout")
+        post("manual-start")
+        with self.assertRaises(store.Problem) as refused:
+            post("manual-login", {"id": person, "pin": start_pin["pin"]})
+        self.assertEqual(refused.exception.status, 401)
+        self.assertEqual(post("manual-login", {"id": person, "pin": "4321"})["stage"], "shop")
+        post("logout")
+        scan(uid)
+        self.assertEqual(target.kiosk["stage"], "shop")
+        with self.connect() as db:
+            row = app.account(db, person=person)
+            self.assertTrue(row["accepted"])
+            self.assertFalse(row["pin_temporary"])
+            self.assertEqual(row["card"], app.card_digest(uid))
+
+    def test_migration_allows_cardless_accounts_and_preserves_existing_credentials(self):
+        with self.connect() as db:
+            schema.migrate(db, schema.MIGRATIONS[:6])
+            existing = self.person(db)
+            db.execute("INSERT INTO manual_credentials (person,pin_hash) VALUES (%s,'old-hash')", (existing,))
+        app = server.App({}, self.config)
+        with self.connect() as db:
+            self.assertEqual(schema.schema_status(db)[6]["name"], "manual_account_setup")
+            self.assertEqual(app.account(db, person=existing)["pin_hash"], "old-hash")
+            self.assertFalse(app.account(db, person=existing)["pin_temporary"])
+            self.assertEqual(app.account(db, person=existing)["card"], "synthetic-test-card")
+        admin = self.feature_admin(app, "cashier", False)
+        person = app.route(None, "POST", "/api/admin/person-create", {}, {
+            "first": "Lena", "last": "Beispiel", "department": "R2", "pin": "0123", "pin_confirmation": "0123",
+        }, admin)[0]["id"]
+        app.route(None, "POST", "/api/admin/reset-pin", {}, {
+            "id": person, "pin": "0134", "pin_confirmation": "0134",
+        }, admin)
+        with self.connect() as db:
+            row = app.account(db, person=person)
+            self.assertIsNone(row["card"])
+            self.assertTrue(row["pin_temporary"])
+            self.assertTrue(store.check_password(app.pin_material("0134"), row["pin_hash"]))
+        with self.connect() as db, self.assertRaises(schema.MigrationError):
+            schema.migrate(db, schema.MIGRATIONS[:6])
+
     def test_terminal_management_requires_super_admin_and_delete_keeps_history(self):
         app = server.App({}, self.config)
         admin = self.feature_admin(app, "admin", False)
@@ -520,6 +805,7 @@ class PostgreSQLTests(unittest.TestCase):
         site = app.terminals["a"]
         with self.connect() as db:
             store.accept_policies(db, person, app.version, app.privacy["version"], site.id)
+            db.execute("INSERT INTO manual_credentials (person,pin_hash) VALUES (%s,'fixture')", (person,))
         site.kiosk = {"token": "browser"}
         app.clear_kiosk(site)
         site.kiosk.update(stage="shop", user=person, card="synthetic-test-card", visit="visit", until=server.monotonic() + 15)
@@ -555,6 +841,7 @@ class PostgreSQLTests(unittest.TestCase):
         owner = self.feature_admin(app, "owner", True)
         query = {"terminal": ["a"]}
         catalog, _ = app.route(None, "GET", server.PREVIEW_PATH, query, {}, owner)
+        self.assertEqual((catalog["session_idle"], catalog["receipt_seconds"], catalog["cash_receipt_seconds"]), (20, 10, 8))
         product = next(item for item in catalog["products"] if item["category"] == "hot")
         cart = {"lines": [{"id": product["id"], "qty": 2, "cents": product["cents"]}], "progress": 9}
         with self.assertRaises(store.Problem) as forbidden:
@@ -647,7 +934,11 @@ class PostgreSQLTests(unittest.TestCase):
         kiosk("logout")
         kiosk("manual-start")
         self.assertEqual(kiosk("manual-search", query="R1")["people"][0]["id"], person)
-        self.assertEqual(kiosk("manual-login", id=person, pin="0042")["stage"], "shop")
+        login = kiosk("manual-login", id=person, pin="0042")
+        self.assertEqual(login["stage"], "shop")
+        self.assertEqual(login["catalog"], app.catalog(terminal))
+        self.assertGreater(len(login["catalog"]["products"]), 0)
+        self.assertNotIn("catalog", app.state(terminal))
 
         with self.assertRaises(store.Problem) as unauthorized:
             app.admin_route("POST", "/api/admin/reset-pin", {}, {"id": person}, {}, None)

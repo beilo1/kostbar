@@ -1,8 +1,10 @@
 import { formattedTerms, standLabel, termsText } from './terms.js';
 import { downloadPrintDocument, termsPrintDate } from './print-export.js';
 import { technicalPanel } from './technical-docs.js';
-import { categoryIcons, icon } from './art.js';
+import { categoryIcons, icon, productArt } from './art.js';
+import { terminalCategories, terminalCategory } from './shop-view.js';
 import { api, dateTime, esc, euro, eurosToCents, idempotencyKey, notify, personLabel } from './shared.js';
+import { columnHeading, table } from './ui-table.js';
 
 const admin = document.getElementById('admin');
 const top = document.getElementById('top-actions');
@@ -17,9 +19,13 @@ const navigation = [
   ['Verwaltung', ['admins', 'terms', 'privacy', 'audit', 'technical']],
 ];
 const kinds = {purchase: 'Kauf', payment: 'Zahlung', correction: 'Korrektur', reversal: 'Storno'};
-const iconDefaults = {cold: 'water', hot: 'coffee', snack: 'salami', sweet: 'bar'};
+const iconDefaults = {cold: 'water', hot: 'coffee', snack: 'salami', sweet: 'candy', chocolate: 'chocolate-bar'};
+const peopleSortKeys = {Name: 'last', Vorname: 'first', Referat: 'department', Saldo: 'balance'};
 let session = null;
-let overview;
+let summary;
+let sites = {terminals: {}, retired_terminals: {}};
+let productsView;
+let peopleView = {people: [], page: 1};
 let tab = 'journal';
 let journal = {entries: [], next: null};
 let audit = {entries: [], next: null};
@@ -37,8 +43,14 @@ let privacy;
 let technical;
 let admins = [];
 let selectedPerson = '';
+let selectedPersonLabel = '';
+let showReversals = false;
+let peopleRequest = 0;
+let accountRequest = 0;
+let searchTimer;
 let selectedTerminal = '';
 let search = '';
+let peopleSort = {key: 'last', direction: 'ascending'};
 let captureTimer;
 let capturing = null;
 let modalAction;
@@ -51,6 +63,15 @@ function signIn() {
   audit = {entries: [], next: null};
   auditPage = 0;
   auditCursors = [null];
+  selectedPerson = '';
+  selectedPersonLabel = '';
+  selectedTerminal = '';
+  showReversals = false;
+  search = '';
+  peopleView = {people: [], page: 1};
+  ++peopleRequest;
+  ++accountRequest;
+  clearTimeout(searchTimer);
   clearTimeout(adminTimer);
   if (editor.open) editor.close();
   top.replaceChildren();
@@ -71,7 +92,7 @@ function handleError(error) {
 }
 
 async function loadJournal(append = false) {
-  const params = new URLSearchParams();
+  const params = new URLSearchParams({reversals: showReversals ? '1' : '0'});
   if (selectedPerson) params.set('person', selectedPerson);
   if (selectedTerminal) params.set('terminal', selectedTerminal);
   if (append && journal.next) params.set('before', journal.next);
@@ -92,7 +113,38 @@ async function loadAudit(page, cursor) {
   auditCursors[page] = cursor;
 }
 
-async function loadTab() {
+async function loadPeople(page = 1) {
+  const revision = ++peopleRequest;
+  const owner = session;
+  const isCurrent = () => revision === peopleRequest && owner === session && tab === 'people';
+  const params = new URLSearchParams({search, page, sort: peopleSort.key, direction: peopleSort.direction});
+  const result = await api('/api/admin/people?' + params).catch(error => {
+    if (isCurrent()) throw error;
+    return null;
+  });
+  if (!result || !isCurrent()) return false;
+  if (!result.people.length && page > 1) return loadPeople(1);
+  peopleView = {...result, search: params.get('search')};
+  return true;
+}
+
+async function loadReport() {
+  const params = new URLSearchParams({month: reportMonth, terminal: reportTerminal});
+  report = await api('/api/admin/report?' + params);
+  reportMonth = report.month;
+}
+
+async function loadTab(peoplePage = 1) {
+  const needsSites = ['journal', 'payments', 'report', 'products', 'sites', 'preview'].includes(tab);
+  await Promise.all([
+    loadPanel(peoplePage),
+    needsSites ? api('/api/admin/sites').then(result => { sites = result; }) : null,
+  ]);
+}
+
+async function loadPanel(peoplePage) {
+  if (tab === 'people') await loadPeople(peoplePage);
+  if (tab === 'products') productsView = await api('/api/admin/products');
   if (tab === 'journal') await loadJournal();
   if (tab === 'audit') {
     await loadAudit(0, null);
@@ -106,11 +158,7 @@ async function loadTab() {
   if (tab === 'privacy') privacy = await api('/api/admin/privacy');
   if (tab === 'admins') admins = (await api('/api/admin/admins')).admins;
   if (tab === 'technical') technical = await api('/api/admin/technical-docs');
-  if (tab === 'report') {
-    const params = new URLSearchParams({month: reportMonth, terminal: reportTerminal});
-    report = await api('/api/admin/report?' + params);
-    reportMonth = report.month;
-  }
+  if (tab === 'report') await loadReport();
 }
 
 function sessionTimer() {
@@ -126,8 +174,10 @@ function sessionTimer() {
 }
 
 async function refresh(message) {
-  overview = await api('/api/admin/overview');
-  await loadTab();
+  const owner = session;
+  const [nextSummary] = await Promise.all([api('/api/admin/summary'), loadTab(peopleView.page)]);
+  if (owner !== session) return;
+  summary = nextSummary;
   render();
   sessionTimer();
   if (message) notify(message);
@@ -142,8 +192,8 @@ function rowAction(action, value, label, glyph, tone = 'neutral', description = 
   return `<button type="button" class="button compact row-action action-${tone}" data-${action}="${esc(value)}"${tooltip}>${icon(glyph, 15)}${label}</button>`;
 }
 
-function exportLink(path, label, description) {
-  return `<a class="button compact row-action action-good export-action" href="/api/admin/${path}" download
+function exportLink(path, label, description, compact = true) {
+  return `<a class="button compact action-good${compact ? ' row-action' : ''}" href="/api/admin/${path}" download
     title="${description}" aria-label="${label} als Excel-Datei">${icon('table', 15)}${label}</a>`;
 }
 
@@ -151,15 +201,7 @@ function amount(cents) {
   return `<span class="amount ${cents < 0 ? 'negative' : ''}">${euro(cents)}</span>`;
 }
 
-function table(labels, rows, empty) {
-  if (!rows) return `<p class="admin-empty">${empty}</p>`;
-  return '<div class="table-wrap"><table><thead><tr>' + labels.map(label => '<th scope="col">' + label + '</th>').join('') +
-    '</tr></thead><tbody>' + rows + '</tbody></table></div>';
-}
-
 function journalPanel() {
-  const opts = overview.people.map(p =>
-    `<option value="${p.id}" ${String(p.id) === selectedPerson ? 'selected' : ''}>${personName(p)}</option>`).join('');
   const rows = journal.entries.map(j => {
     const items = j.items.flatMap(item => {
       const bonus = item.bonus_quantity ?? 0;
@@ -171,81 +213,140 @@ function journalPanel() {
     }).join('<br>');
     const note = !items || j.kind === 'reversal' ? esc(j.note || '') : '';
     const details = [items, note].filter(Boolean).join('<br>');
-    const reference = j.reverses ? `<small>Zu Kauf #${j.reverses}</small>` : j.reversed_by ? `<small>Storno #${j.reversed_by}</small>` : '';
+    const reference = j.reverses ? `<small>Zu ${kinds[j.reversed_kind] || 'Kauf'} #${j.reverses}</small>` : j.reversed_by ? `<small>Storno #${j.reversed_by}</small>` : '';
+    const tone = j.kind === 'purchase' ? ' good' : j.kind === 'reversal' ? ' danger' : '';
     return `<tr><td><strong>#${j.id}</strong><small>${dateTime(j.at)}</small></td><td>${personName(j)}</td><td>${j.terminal ? esc(historicalSites()[j.terminal]) : '—'}</td>
-      <td><span class="pill">${kinds[j.kind]}</span>${reference}</td><td>${details}${j.actor ? '<small>Von ' + esc(j.actor) + '</small>' : ''}</td>
-      <td class="num">${amount(j.cents)}</td><td>${j.kind === 'purchase' && !j.reversed_by ? rowAction('reverse', j.id, 'Stornieren', 'undo', 'danger') : ''}</td></tr>`;
+      <td><span class="pill${tone}">${kinds[j.kind]}</span>${reference}</td><td>${details}${j.actor ? '<small>Von ' + esc(j.actor) + '</small>' : ''}</td>
+      <td class="num">${amount(j.cents)}</td><td>${j.kind !== 'reversal' && !j.reversed_by ? rowAction('reverse', j.id, 'Stornieren', 'undo', 'danger') : ''}</td></tr>`;
   }).join('');
   return `<div class="panel-heading"><div><h2>Kassenbuch</h2><p>Einzelbuchungen der letzten 90 Tage.</p></div>
-    <div class="journal-filters filter-pair"><label class="filter">Konto<select id="journal-person"><option value="">Alle Konten</option>${opts}</select></label>
-    <label class="filter">Verkaufspunkt<select id="journal-terminal"><option value="">Alle</option>${options(historicalSites(), selectedTerminal)}</select></label></div></div>
+    <div class="journal-filters journal-controls">
+      <div class="filter journal-field"><label for="journal-account-button" id="journal-account-label">Konto</label>
+        <button type="button" class="button outline compact" aria-haspopup="dialog"
+          aria-labelledby="journal-account-label journal-account-button" id="journal-account-button" data-journal-account><span>${esc(selectedPersonLabel || 'Alle')}</span></button></div>
+      <label class="filter">Verkaufspunkt<select id="journal-terminal"><option value="">Alle</option>${options(historicalSites(), selectedTerminal)}</select></label>
+      <label class="filter">Stornos anzeigen<span class="journal-check"><input type="checkbox" id="journal-reversals" ${showReversals ? 'checked' : ''}></span></label>
+    </div></div>
     ${table(['Buchung', 'Konto', 'Verkaufspunkt', 'Art', 'Positionen / Grund', 'Betrag', 'Aktion'], rows, 'Für diese Auswahl gibt es noch keine Buchungen.')}
     ${journal.next ? '<button class="button outline compact more" data-more>Ältere Buchungen</button>' : ''}`;
 }
 
 function consentCell(person) {
-  if (!person.consents.length) return '<span class="pill off">Offen</span>';
-  const details = row => `<small>Nutzung ${esc(row.version)} ·
-    ${row.privacy_version ? 'Datenschutz ' + esc(row.privacy_version) : 'Nur Nutzungsbedingungen'}</small>
-    <small>${dateTime(row.accepted_at)} · ${esc(historicalSites()[row.terminal])}</small>`;
-  const [latest, ...earlier] = person.consents;
-  return `<span class="pill ${person.terms_current ? 'good' : 'off'}">${person.terms_current ? 'Bestätigt' : 'Neue Fassung offen'}</span>
-    ${details(latest)}
-    ${earlier.length ? '<details><summary>Frühere Bestätigungen</summary>' + earlier.map(details).join('') + '</details>' : ''}`;
+  return person.terms_current ? '<span class="pill good">Bestätigt</span>' : '<span class="pill off">Offen</span>';
+}
+
+function peopleHeading(label) {
+  const key = peopleSortKeys[label];
+  if (!key) return columnHeading(label);
+  const direction = peopleSort.key === key ? peopleSort.direction : null;
+  const arrow = direction === 'ascending' ? '↑' : direction === 'descending' ? '↓' : '↕';
+  return `<th scope="col"${direction ? ` aria-sort="${direction}"` : ''}>
+    <button type="button" class="column-sort" data-people-sort="${key}">${label} <span aria-hidden="true">${arrow}</span></button>
+  </th>`;
+}
+
+function accountActions(person) {
+  const id = person.id;
+  const actions = [
+    rowAction('book', id, 'Buchung', 'plus', 'good'),
+    rowAction('person', id, 'Bearbeiten', 'edit'),
+    !person.closed_at && rowAction('capture', id, person.has_card === false ? 'Karte zuordnen' : 'Karte ersetzen', 'card', 'info'),
+    rowAction('show', id, 'Verlauf', 'history'),
+    exportLink('export-account?person=' + id, 'Export', 'Kontoauszug als Excel-Datei'),
+    person.manual_enabled && rowAction('reset-pin', id, 'PIN zurücksetzen', 'key', 'warn', 'PIN zurücksetzen'),
+    !person.closed_at && rowAction('close-account', id, 'Konto schließen', 'close', 'danger'),
+  ].filter(Boolean);
+  const middle = Math.ceil(actions.length / 2);
+  const rows = [actions.slice(0, middle), actions.slice(middle)];
+  return `<div class="account-action-rows">${rows.map(row =>
+    `<div class="action-list account-action-row">${row.join('')}</div>`).join('')}</div>`;
 }
 
 function peopleRows() {
-  const words = search.trim().toLocaleLowerCase('de-DE').split(/\s+/);
-  return overview.people.filter(p => {
-    const label = personLabel(p).toLocaleLowerCase('de-DE');
-    return words.every(word => label.includes(word));
-  }).map(p =>
-    `<tr><td><strong>${personName(p)}</strong><small>Konto #${p.id} · seit ${dateTime(p.created)}</small>
-    <small>${esc(overview.card_types[p.card_type] || 'Kartentyp nicht bestimmt')}
-      ${p.card_medium ? ' · ' + esc(overview.card_media[p.card_medium]) : ''}</small></td>
+  return peopleView.people.map(p => {
+    const medium = peopleView.card_media[p.card_medium];
+    const type = peopleView.card_types[p.card_type];
+    return `<tr><td><strong>${esc(p.last)}</strong></td><td><strong>${esc(p.first)}</strong></td>
+    <td>${esc(p.department || '—')}</td>
     <td><span class="pill ${p.active ? 'good' : 'off'}">${p.closed_at ? 'Geschlossen' : p.active ? 'Aktiv' : 'Gesperrt'}</span></td>
     <td class="num">${amount(p.balance)}</td>
     <td><strong>${p.loyalty.stamps}/${p.loyalty.target}</strong>
       <small>${p.loyalty.redeemed} ${p.loyalty.redeemed === 1 ? 'Gratisgetränk' : 'Gratisgetränke'} eingelöst</small></td>
-    <td>${consentCell(p)}</td><td class="row-actions"><div class="action-list">
-      ${rowAction('book', p.id, 'Buchung', 'plus', 'good')}
-      ${rowAction('person', p.id, 'Bearbeiten', 'edit')}
-      ${p.closed_at ? '' : rowAction('capture', p.id, 'Karte ersetzen', 'card', 'info')}
-      ${p.closed_at ? '' : rowAction('close-account', p.id, 'Konto schließen', 'close', 'warn')}
-      ${rowAction('show', p.id, 'Verlauf', 'history')}
-      ${exportLink('export-account?person=' + p.id, 'Export', 'Kontoauszug als Excel-Datei')}
-      ${p.manual_enabled ? rowAction('reset-pin', p.id, 'PIN zurücksetzen', 'key', 'warn', 'PIN zurücksetzen') : ''}</div></td></tr>`
-  ).join('');
+    <td class="consent-status">${consentCell(p)}</td>
+    <td class="row-actions">${accountActions(p)}</td>
+    <td class="account-details"><strong>Konto #${p.id}</strong><small>Seit ${dateTime(p.created)}</small>
+    <small>${esc(p.has_card === false ? 'Keine Karte zugeordnet' : medium || type || 'Kartentyp nicht bestimmt')}${p.has_card !== false && medium && type ? ' · ' + esc(type) : ''}</small></td></tr>`;
+  }).join('');
 }
 
 function peopleTable() {
-  return table(['Name', 'Status', 'Saldo', 'Sammelkarte', 'Zustimmung', 'Aktionen'], peopleRows(), 'Keine passenden Konten.');
+  return table(['Name', 'Vorname', 'Referat', 'Status', 'Saldo', 'Sammelkarte', 'Zustimmung', 'Aktionen', 'Kontodetails'],
+    peopleRows(), 'Keine passenden Konten.', peopleHeading);
+}
+
+function pageControls({page, has_next: hasNext}, action, label) {
+  if (page === 1 && !hasNext) return '';
+  return `<nav class="audit-pagination" aria-label="${label}">
+    <button class="button outline compact" type="button" data-${action}="${page - 1}" ${page === 1 ? 'disabled' : ''}>Zurück</button>
+    <span aria-live="polite">Seite ${page}</span>
+    <button class="button outline compact" type="button" data-${action}="${page + 1}" ${hasNext ? '' : 'disabled'}>Weiter</button></nav>`;
+}
+
+function drawPeopleTable() {
+  return peopleTable() + pageControls(peopleView, 'people-page', 'Benutzerseiten');
+}
+
+async function updatePeopleTable(page = 1, focusSelector) {
+  const container = document.getElementById('people-table');
+  if (!container || !await loadPeople(page) || !container.isConnected) return;
+  const scrollLeft = container.querySelector('.table-wrap').scrollLeft;
+  container.innerHTML = drawPeopleTable();
+  container.querySelector('.table-wrap').scrollLeft = scrollLeft;
+  if (focusSelector) {
+    (container.querySelector(focusSelector) || container.querySelector('[data-people-page]:enabled'))?.focus({preventScroll: true});
+  }
+  sessionTimer();
 }
 
 function peoplePanel() {
-  const current = overview.terms_date ? ' · Nutzungshinweise: ' + standLabel(overview.terms_date) : '';
+  const current = peopleView.terms_date ? ' · Nutzungshinweise: ' + standLabel(peopleView.terms_date) : '';
   return `<div class="panel-heading"><div><h2>Benutzer</h2><p>Konten, Salden, Sammelkarten und Zustimmungen${esc(current)}</p></div>
-    <div class="journal-filters"><label class="filter">Name oder Referat suchen<input id="person-search" value="${esc(search)}" type="search" placeholder="Name, Referat"></label>
-    ${exportLink('export-balances', 'Gesamtexport', 'Saldenliste als Excel-Datei')}</div></div>
-    <div id="people-table">${peopleTable()}</div>`;
+    <div class="people-controls"><label class="filter">Name oder Referat suchen<input id="person-search" value="${esc(search)}" type="search" maxlength="240" placeholder="Name, Referat"></label>
+    ${exportLink('export-balances', 'Gesamtexport', 'Saldenliste als Excel-Datei', false)}
+    <button type="button" class="button primary compact" data-person-create>${icon('plus', 18)} Benutzer anlegen</button></div></div>
+    <div id="people-table">${drawPeopleTable()}</div>`;
+}
+
+function productMoveButton(product, neighbor, direction) {
+  const label = direction === 'up' ? 'Nach oben' : 'Nach unten';
+  return `<button type="button" class="button outline compact product-move" data-product-move="${product.id}"
+    data-neighbor="${neighbor?.id ?? ''}" aria-label="${esc(product.name)} · ${label}" title="${label}"
+    ${neighbor ? '' : 'disabled'}>${icon(direction, 16)}</button>`;
 }
 
 function productsPanel() {
-  const products = overview.products.filter(p => productCategory === 'all' || p.category === productCategory);
-  const filters = Object.entries({all: 'Alle', ...overview.categories}).map(([key, label]) =>
+  const canReorder = Object.hasOwn(terminalCategories, productCategory);
+  const products = productsView.products.filter(p => productCategory === 'all' ||
+    (canReorder ? terminalCategory(p.category) : p.category) === productCategory);
+  const {cold, hot, ...other} = productsView.categories;
+  const filters = Object.entries({all: 'Alle', drink: terminalCategories.drink, cold, hot, ...other}).map(([key, label]) =>
     `<button type="button" data-product-category="${key}" aria-pressed="${key === productCategory}">${key === 'all' ? '' : icon(categoryIcons[key], 16) + ' '}${esc(label)}</button>`
   ).join('');
-  const rows = products.map(p => `<tr><td><strong>${esc(p.name)}</strong></td>
-    <td><span class="category-cell">${icon(categoryIcons[p.category], 18)} ${esc(overview.categories[p.category])}</span></td>
-    <td class="num">${amount(p.cents)}</td><td>${p.terminals.map(site => esc(overview.terminals[site])).join(', ') || 'Keiner'}</td>
+  const rows = products.map((p, index) => `<tr><td><strong>${esc(p.name)}</strong></td>
+    <td><span class="category-cell">${icon(categoryIcons[p.category], 18)} ${esc(productsView.categories[p.category])}</span></td>
+    <td class="num">${amount(p.cents)}</td><td>${p.terminals.map(site => esc(sites.terminals[site])).join(', ') || 'Keiner'}</td>
     <td><span class="pill ${p.active && p.terminals.length ? 'good' : 'off'}">${p.active ? (p.terminals.length ? 'Im Sortiment' : 'Ohne Zuordnung') : 'Archiviert'}</span></td>
     <td class="row-actions">${rowAction('product', p.id, 'Bearbeiten', 'edit')}
     ${rowAction('archive', p.id, p.active ? 'Archivieren' : 'Reaktivieren', p.active ? 'close' : 'undo', p.active ? 'warn' : 'good')}
-    ${session.super_admin ? rowAction('delete-product', p.id, 'Dauerhaft ausblenden', 'trash', 'danger') : ''}</td></tr>`).join('');
+    ${session.super_admin ? rowAction('delete-product', p.id, 'Dauerhaft ausblenden', 'trash', 'danger') : ''}</td>
+    ${canReorder ? `<td><div class="product-moves">${productMoveButton(p, products[index - 1], 'up')}
+      ${productMoveButton(p, products[index + 1], 'down')}</div></td>` : ''}</tr>`).join('');
   return `<div class="panel-heading"><div><h2>Sortiment</h2><p>Produkte, Kategorien und Preise pflegen.</p></div>
     <button class="button primary compact" data-new>${icon('plus', 18)} Neues Produkt</button></div>
     <nav class="admin-tabs product-filters" aria-label="Sortiment nach Kategorie filtern">${filters}</nav>
-    ${table(['Produkt', 'Kategorie', 'Preis', 'Verkaufspunkte', 'Status', 'Aktionen'], rows, 'Keine Produkte in dieser Auswahl.')}`;
+    ${canReorder ? '<p class="hint product-order-hint">Mit den Pfeilen legst du die Reihenfolge am Terminal fest.</p>' : ''}
+    ${table(['Produkt', 'Kategorie', 'Preis', 'Verkaufspunkte', 'Status', 'Aktionen',
+      ...(canReorder ? ['Reihenfolge'] : [])], rows, 'Keine Produkte in dieser Auswahl.')}`;
 }
 
 function paymentsPanel() {
@@ -255,8 +356,10 @@ function paymentsPanel() {
     <td class="row-actions">${p.status === 'pending' ?
       rowAction('paypal-confirm', p.id, 'Eingang bestätigen', 'check', 'good') +
       rowAction('paypal-reject', p.id, 'Ablehnen', 'close', 'danger') :
-      `<span class="pill ${p.status === 'confirmed' ? 'good' : 'off'}">${labels[p.status]}</span>
-       ${p.credited != null ? amount(p.credited) : ''}<small>${dateTime(p.resolved)} · ${esc(p.actor)}
+      `<span class="pill ${p.reversed_by ? 'danger' : p.status === 'confirmed' ? 'good' : 'off'}">${p.reversed_by ? 'Storniert' : labels[p.status]}</span>
+       ${p.credited != null ? amount(p.credited) : ''}
+       ${p.booking && !p.reversed_by ? rowAction('paypal-storno', p.booking, 'Stornieren', 'undo', 'danger') : ''}
+       ${p.reversed_by ? `<small>Storno #${p.reversed_by}</small>` : ''}<small>${dateTime(p.resolved)} · ${esc(p.actor)}
        ${p.transaction_ref ? '<br>Transaktion ' + esc(p.transaction_ref) : ''}${p.note ? '<br>' + esc(p.note) : ''}</small>`}</td></tr>`).join('');
   return `<div class="panel-heading"><div><h2>PayPal-Zahlungen</h2><p>Vergleiche die Referenz mit dem tatsächlichen Zahlungseingang in PayPal.</p></div>
     <label class="filter">Status<select id="payment-status">${options(labels, paymentStatus)}</select></label></div>
@@ -312,7 +415,7 @@ function termsPanel() {
   const status = esc(standLabel(isPrivacy ? privacy.date : terms.date)) + (isPrivacy && privacy.template ? ' · Vorlage' : '');
   return `<div class="panel-heading"><div><h2>${title} bearbeiten</h2><p>${status}</p></div></div>
     <form id="terms-form" class="terms-editor" data-document="${isPrivacy ? 'privacy' : 'terms'}">
-      <label>${isPrivacy ? 'Standdatum' : 'Standdatum für den Ausdruck'}<input name="date" type="date" value="${esc(isPrivacy ? privacy.date : (terms.date || termsPrintDate(terms.version)))}"${isPrivacy ? ' required' : ''}></label>
+      <label>Standdatum<input name="date" type="date" value="${esc(isPrivacy ? privacy.date : (terms.date || termsPrintDate(terms.version)))}"${isPrivacy ? ' required' : ''}></label>
       <div class="editor-toolbar" role="group" aria-label="Formatierung">
         <button class="button outline compact" type="button" data-format="heading">Überschrift</button>
         <button class="button outline compact" type="button" data-format="subheading">Zwischenüberschrift</button>
@@ -410,8 +513,31 @@ function changePassword() {
     'Passwort ändern', fields => api('/api/admin/change-password', Object.fromEntries(fields)));
 }
 
+function enrollmentPinFields() {
+  return `<label>Vierstellige Start-PIN<input type="password" name="pin" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="new-password" required></label>
+    <label>Start-PIN bestätigen<input type="password" name="pin_confirmation" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="new-password" required></label>`;
+}
+
+function createPerson() {
+  modal('Benutzer anlegen', `<p class="hint">Bei der ersten Anmeldung am Terminal bestätigt die Person die Hinweise, ordnet ihre Karte zu und wählt eine neue PIN.</p>
+    <label>Vorname<input name="first" maxlength="60" required></label>
+    <label>Nachname<input name="last" maxlength="60" required></label>
+    <label>Referat<input name="department" maxlength="80" required></label>${enrollmentPinFields()}`,
+    'Benutzer anlegen', async fields => {
+      const result = await api('/api/admin/person-create', Object.fromEntries(fields));
+      search = '';
+      peopleView.page = 1;
+      return result;
+    });
+}
+
 function resetPin(id) {
-  const person = overview.people.find(p => p.id === id);
+  const person = peopleView.people.find(p => p.id === id);
+  if (person.has_card === false) {
+    modal('Neue Start-PIN vergeben', enrollmentPinFields(),
+      'Start-PIN speichern', fields => api('/api/admin/reset-pin', {id, ...Object.fromEntries(fields)}));
+    return;
+  }
   modal('PIN zurücksetzen', `<p><strong>${personName(person)}</strong> vergibt bei der nächsten Anmeldung mit Ausweis selbst eine neue PIN. Aktive Sitzungen des Kontos werden beendet.</p>`,
     'PIN zurücksetzen', () => api('/api/admin/reset-pin', {id}));
 }
@@ -453,7 +579,7 @@ function auditPanel() {
 
 function sitesPanel() {
   const canManage = session.super_admin;
-  const rows = Object.entries(overview.terminals).map(([id, label]) =>
+  const rows = Object.entries(sites.terminals).map(([id, label]) =>
     `<tr><td>${esc(id.toUpperCase())}</td><td><strong>${esc(label)}</strong></td>
     <td data-terminal-status="${esc(id)}"><span class="pill">Wird geprüft …</span></td>
     ${canManage ? `<td><div class="action-list">${rowAction('edit-site', id, 'Umbenennen', 'edit')}
@@ -502,13 +628,13 @@ function createSite() {
 
 function renameSite(id) {
   modal('Verkaufspunkt umbenennen',
-    `<label>Anzeigename<input name="label" maxlength="60" value="${esc(overview.terminals[id])}" required></label>`,
+    `<label>Anzeigename<input name="label" maxlength="60" value="${esc(sites.terminals[id])}" required></label>`,
     'Speichern', fields => api('/api/admin/terminal', {id, label: fields.get('label')}));
 }
 
 function deleteSite(id) {
   modal('Verkaufspunkt löschen',
-    `<p><strong>${esc(overview.terminals[id])}</strong> wird vom Kiosk getrennt und aus dem aktiven Sortiment entfernt.
+    `<p><strong>${esc(sites.terminals[id])}</strong> wird vom Kiosk getrennt und aus dem aktiven Sortiment entfernt.
       Buchungen und Auswertungen bleiben erhalten. Die Kennung bleibt für die Historie reserviert.</p>`,
     'Verkaufspunkt löschen', () => api('/api/admin/terminal-delete', {id}));
 }
@@ -523,14 +649,14 @@ function editPaypalSettings() {
 
 function pairSite(id) {
   modal('Kiosk koppeln',
-    `<p>${esc(overview.terminals[id])} · Terminal ${id.toUpperCase()}</p>
+    `<p>${esc(sites.terminals[id])} · Terminal ${id.toUpperCase()}</p>
      <label>Achtstelliger Code<input name="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="off" required></label>`,
     'Kopplung bestätigen', fields => api('/api/admin/kiosk-pair', {id, code: fields.get('code')}));
 }
 
 function unpairSite(id) {
   modal('Kopplung lösen',
-    `<p>Der Browser von ${esc(overview.terminals[id])} wird abgemeldet. Danach kannst du den Kiosk erneut koppeln.</p>`,
+    `<p>Der Browser von ${esc(sites.terminals[id])} wird abgemeldet. Danach kannst du den Kiosk erneut koppeln.</p>`,
     'Kopplung lösen', () => api('/api/admin/kiosk-unpair', {id}));
 }
 
@@ -545,7 +671,7 @@ function renderNavigation() {
 function previewPanel() {
   return `<div class="panel-heading"><div><h2>Terminal-Vorschau</h2>
     <p>Teste Anmeldung, Einkauf, Sammelkarte und Zahlungen mit dem aktuellen Sortiment je Verkaufspunkt.</p></div></div>
-    <div class="action-list">${Object.entries(overview.terminals).map(([id, label]) =>
+    <div class="action-list">${Object.entries(sites.terminals).map(([id, label]) =>
       `<a class="button primary compact" href="/api/admin/terminal-preview/page?terminal=${encodeURIComponent(id)}"
         target="_blank" rel="noopener">Terminal ${esc(id.toUpperCase())} · ${esc(label)}</a>`).join('')}</div>`;
 }
@@ -553,16 +679,14 @@ function previewPanel() {
 function render() {
   top.innerHTML = `<span class="operator">${icon('lock', 17)} ${esc(session.name)}${session.super_admin ? ' · Super-Admin' : ''}</span>
     <button class="button outline compact" data-change-password>${icon('key', 17)} Passwort ändern</button>
-    <button class="button outline compact" data-admin-logout>${icon('exit', 17)} Abmelden</button>`;
-  const outstanding = overview.people.reduce((sum, p) => sum + Math.max(0, -p.balance), 0);
-  const credit = overview.people.reduce((sum, p) => sum + Math.max(0, p.balance), 0);
+    <button class="button outline compact sign-out" data-admin-logout>${icon('exit', 17)} Abmelden</button>`;
   const panels = {journal: journalPanel, people: peoplePanel, products: productsPanel, audit: auditPanel,
     payments: paymentsPanel, report: reportPanel, terms: termsPanel, privacy: termsPanel, admins: adminsPanel,
     sites: sitesPanel, technical: () => technicalPanel(technical), preview: previewPanel};
   admin.innerHTML = `<section class="admin-title"><div><h1>Administrationsbereich</h1></div></section>
-    <div class="metrics"><div><small>OFFENE BETRÄGE</small><strong>${euro(outstanding)}</strong></div>
-    <div><small>GUTHABEN</small><strong>${euro(credit)}</strong></div>
-    <div><small>AKTIVE KONTEN</small><strong>${overview.people.filter(p => p.active).length}</strong></div></div>
+    <div class="metrics"><div><small>OFFENE BETRÄGE</small><strong>${euro(summary.outstanding)}</strong></div>
+    <div><small>GUTHABEN</small><strong>${euro(summary.credit)}</strong></div>
+    <div><small>AKTIVE KONTEN</small><strong>${summary.active}</strong></div></div>
     <nav class="admin-navigation" aria-label="Verwaltungsbereiche">${renderNavigation()}</nav>
     <section class="admin-panel">${panels[tab]()}</section>`;
   for (const group of admin.querySelectorAll('.admin-nav-group')) {
@@ -590,39 +714,99 @@ function modal(title, fields, submitLabel, action) {
   if (!editor.open) editor.showModal();
 }
 
+async function loadAccountOptions(page = 1) {
+  const field = editor.querySelector('#journal-account-search');
+  const container = editor.querySelector('#journal-account-results');
+  if (!editor.open || !field || !container) return;
+  const revision = ++accountRequest;
+  const params = new URLSearchParams({search: field.value, page});
+  try {
+    const result = await api('/api/admin/account-options?' + params);
+    if (revision !== accountRequest || !editor.open || !container.isConnected) return;
+    const rows = result.people.map(person =>
+      `<button class="button outline compact" type="button" data-journal-select="${person.id}">
+        <span>${personName(person)}</span><small>Konto #${person.id}</small></button>`).join('');
+    container.innerHTML = (rows ? `<div class="journal-account-list">${rows}</div>` : '<p>Keine passenden Konten.</p>') +
+      pageControls(result, 'account-page', 'Kontenauswahl');
+    sessionTimer();
+  } catch (error) {
+    if (revision !== accountRequest || !editor.open || !container.isConnected) return;
+    if (error.status === 401) handleError(error);
+    else container.textContent = error.message;
+  }
+}
+
+async function chooseJournalAccount() {
+  editor.innerHTML = `<section><h2 id="editor-title">Konto auswählen</h2>
+    <label>Name oder Referat suchen<input id="journal-account-search" type="search" maxlength="240" autofocus></label>
+    <div id="journal-account-results" aria-live="polite"><p>Konten werden geladen …</p></div>
+    <div class="form-actions">
+      <button type="button" class="button outline" data-close>Abbrechen</button>
+      <button type="button" class="button outline" data-journal-select="">Alle</button>
+    </div></section>`;
+  editor.showModal();
+  await loadAccountOptions();
+}
+
 function options(list, selected) {
   return Object.entries(list).map(([key, label]) => `<option value="${key}" ${key === selected ? 'selected' : ''}>${esc(label)}</option>`).join('');
 }
 
 function historicalSites() {
-  return {...overview.terminals, ...overview.retired_terminals};
+  return {...sites.terminals, ...sites.retired_terminals};
 }
 
 function editProduct(id) {
-  const p = overview.products.find(product => product.id === id);
+  const p = productsView.products.find(product => product.id === id);
+  const selected = p?.icon || iconDefaults.cold;
+  const choices = Object.entries(productsView.icons).map(([key, label]) => `
+    <label class="product-option"><input type="radio" name="icon" value="${esc(key)}"
+      ${key === selected ? 'checked' : ''} required>
+      <span class="product-option-tile">${productArt(key)}<span>${esc(label)}</span></span></label>`).join('');
   modal(p ? 'Produkt bearbeiten' : 'Produkt hinzufügen',
-    `<label>Produktname<input name="name" maxlength="80" value="${esc(p?.name)}" required></label>
-     <div class="field-pair"><label>Kategorie<select name="category">${options(overview.categories, p?.category)}</select></label>
-     <label>Symbol<select name="icon">${options(overview.icons, p?.icon)}</select></label></div>
-     <label>Preis in Euro<input name="price" inputmode="decimal" value="${p ? (p.cents / 100).toFixed(2).replace('.', ',') : ''}" placeholder="0,50" required></label>
-     <fieldset class="location-options"><legend>Verfügbar an</legend>${Object.entries(overview.terminals).map(([id, label]) =>
+    `<div class="product-editor-layout"><div class="product-editor-fields"><label>Produktname<input name="name" maxlength="80" value="${esc(p?.name)}" required></label>
+     <div class="field-pair"><label>Kategorie<select name="category">${options(productsView.categories, p?.category)}</select></label>
+       <label>Preis in Euro<input name="price" inputmode="decimal"
+         value="${p ? (p.cents / 100).toFixed(2).replace('.', ',') : ''}" placeholder="0,50" required></label></div>
+     <fieldset class="location-options"><legend>Verfügbar an</legend>${Object.entries(sites.terminals).map(([id, label]) =>
         `<label class="check-field"><input type="checkbox" name="terminal" value="${id}" ${p?.terminals.includes(id) ? 'checked' : ''}> ${esc(label)}</label>`).join('')}</fieldset>
-     <label class="check-field"><input type="checkbox" name="active" ${p?.active === 0 ? '' : 'checked'}> Im Sortiment anzeigen</label>`,
+     <label class="check-field"><input type="checkbox" name="active" ${p?.active === 0 ? '' : 'checked'}> Im Sortiment anzeigen</label>
+     <figure class="product-editor-preview"><figcaption>Vorschau am Terminal</figcaption><div id="product-preview-tile"></div></figure></div>
+     <fieldset class="product-icon-picker"><legend>Produktbild</legend><div class="product-icon-grid">${choices}</div></fieldset></div>`,
     'Speichern', fields => api('/api/admin/product', {
       id: p?.id, name: fields.get('name'), category: fields.get('category'), icon: fields.get('icon'),
       cents: eurosToCents(fields.get('price')), active: fields.has('active'), terminals: fields.getAll('terminal'),
     }));
+  const form = editor.querySelector('#edit-form');
+  const preview = form.querySelector('#product-preview-tile');
+  let iconChosen = Boolean(p);
+  function updatePreview() {
+    const values = new FormData(form);
+    let price = '–';
+    try { price = euro(eurosToCents(values.get('price'))); } catch { /* Incomplete input while typing. */ }
+    preview.innerHTML = `<div class="product-card">${productArt(values.get('icon'))}
+      <span class="product-info"><strong>${esc(values.get('name').trim() || 'Produktname')}</strong>
+      <span class="product-price">${esc(price)}</span><span class="product-add">${icon('plus', 19)}</span></span></div>`;
+  }
+  form.addEventListener('input', event => {
+    if (event.target.name === 'icon') iconChosen = true;
+    if (event.target.name === 'category' && !iconChosen) {
+      form.elements.icon.value = iconDefaults[event.target.value];
+    }
+    updatePreview();
+  });
+  updatePreview();
 }
 
 function deleteProduct(id) {
-  const p = overview.products.find(product => product.id === id);
+  const p = productsView.products.find(product => product.id === id);
   modal('Produkt dauerhaft ausblenden',
     `<p><strong>${esc(p.name)}</strong> dauerhaft aus Sortiment und Produktverwaltung ausblenden? Frühere Buchungen und Auswertungen bleiben erhalten. In der Oberfläche lässt sich dieser Schritt nicht rückgängig machen. Zum späteren Reaktivieren bitte stattdessen „Archivieren“ verwenden.</p>`,
     'Dauerhaft ausblenden', () => api('/api/admin/delete-product', {id}));
 }
 
 function archiveProduct(id) {
-  const p = overview.products.find(product => product.id === id);
+  const p = productsView.products.find(product => product.id === id);
   modal(p.active ? 'Produkt archivieren' : 'Produkt reaktivieren',
     '<p><strong>' + esc(p.name) + '</strong> ' + (p.active ? 'aus dem Sortiment nehmen?' : 'im Sortiment anzeigen?') + '</p>',
     p.active ? 'Archivieren' : 'Reaktivieren',
@@ -630,19 +814,19 @@ function archiveProduct(id) {
 }
 
 function editPerson(id) {
-  const p = overview.people.find(person => person.id === id);
+  const p = peopleView.people.find(person => person.id === id);
   modal('Konto bearbeiten',
     `<div class="field-pair"><label>Vorname<input name="first" maxlength="60" value="${esc(p.first)}" required></label>
      <label>Nachname<input name="last" maxlength="60" value="${esc(p.last)}" required></label></div>
      <label>Referat<input name="department" maxlength="80" value="${esc(p.department)}"></label>
-     <label>Kartenträger<select name="card_medium">${options({'': 'Nicht angegeben', ...overview.card_media}, p.card_medium || '')}</select></label>
+     <label>Kartenträger<select name="card_medium">${options({'': 'Nicht angegeben', ...peopleView.card_media}, p.card_medium || '')}</select></label>
      <label class="check-field"><input type="checkbox" name="active" ${p.active ? 'checked' : ''} ${p.closed_at ? 'disabled' : ''}> Konto aktiv</label>`,
     'Speichern', fields => api('/api/admin/person', {id, first: fields.get('first'), last: fields.get('last'),
       department: fields.get('department'), card_medium: fields.get('card_medium'), active: fields.has('active')}));
 }
 
 function closeAccount(id) {
-  const p = overview.people.find(person => person.id === id);
+  const p = peopleView.people.find(person => person.id === id);
   modal('Konto schließen',
     `<p>Der Zugang für <strong>${personName(p)}</strong> wird sofort gesperrt. Aktueller Saldo ${amount(p.balance)}.</p>
      <p>Die Löschung erfolgt automatisch, sobald der Saldo ausgeglichen ist und die verbleibenden Buchungen und PayPal-Meldungen abgelaufen sind.</p>`,
@@ -650,7 +834,7 @@ function closeAccount(id) {
 }
 
 function bookPerson(id) {
-  const p = overview.people.find(person => person.id === id);
+  const p = peopleView.people.find(person => person.id === id);
   const request = idempotencyKey();
   modal('Zahlung oder Korrektur buchen',
     `<p><strong>${personName(p)}</strong> · aktueller Saldo ${amount(p.balance)}</p>
@@ -662,18 +846,22 @@ function bookPerson(id) {
       cents: eurosToCents(fields.get('value').replace('−', '-'))}));
 }
 
-function reverseEntry(id) {
-  const entry = journal.entries.find(row => row.id === id);
-  modal('Kauf stornieren',
-    `<p>Für Buchung #${id} werden ${euro(-entry.cents)} gutgeschrieben. Der Kauf bleibt im Kassenbuch sichtbar.</p>
+function reverseEntry(id, paypalRow) {
+  const entry = paypalRow ? {kind: 'payment', cents: paypalRow.credited} : journal.entries.find(row => row.id === id);
+  const paypal = Boolean(paypalRow) || entry.note?.startsWith('PayPal bestätigt');
+  modal(kinds[entry.kind] + ' stornieren',
+    `<p>Die Gegenbuchung zu #${id} beträgt <strong>${amount(-entry.cents)}</strong>.
+       Beide Buchungen bleiben im Kassenbuch sichtbar.</p>
+     ${paypal ? '<p class="hint">Falls Geld zurückfließen soll, veranlasse die Rückzahlung separat in PayPal.</p>' : ''}
      <label>Begründung<input name="note" maxlength="240" required></label>`,
     'Storno buchen', fields => api('/api/admin/reverse', {id, note: fields.get('note')}));
 }
 
-function captureCard(id) {
-  const person = overview.people.find(p => p.id === id);
-  modal('Karte ersetzen', `<p>Konto <strong>${personName(person)}</strong></p>
-    <label>Leser am Verkaufspunkt<select name="terminal">${options(overview.terminals)}</select></label>`,
+async function captureCard(id) {
+  const person = peopleView.people.find(p => p.id === id);
+  sites = await api('/api/admin/sites');
+  modal(person.has_card === false ? 'Karte zuordnen' : 'Karte ersetzen', `<p>Konto <strong>${personName(person)}</strong></p>
+    <label>Leser am Verkaufspunkt<select name="terminal">${options(sites.terminals)}</select></label>`,
     'Leser aktivieren', async fields => {
       const terminal = fields.get('terminal');
       await api('/api/admin/capture-start', {id, terminal});
@@ -685,7 +873,7 @@ function captureCard(id) {
 function waitForCard(terminal) {
   capturing = terminal;
   modal('Neue Karte anhalten',
-    `<p>Leser an <strong>${esc(overview.terminals[terminal])}</strong></p>
+    `<p>Leser an <strong>${esc(sites.terminals[terminal])}</strong></p>
     <p>Halte ausschließlich den neuen Ausweis an diesen Leser. Das Konto und seine Buchungen bleiben bestehen.</p>
     <p id="capture-status" class="hint" role="status">Warte auf die neue Karte …</p>`,
     'Karte zuordnen', () => api('/api/admin/capture-confirm', {terminal}));
@@ -821,13 +1009,53 @@ document.addEventListener('click', async event => {
       return;
     }
     if (d.tab || d.show) {
+      const previousTab = tab;
+      const previousFilters = [selectedPerson, selectedPersonLabel, selectedTerminal];
       tab = d.tab || 'journal';
-      if (d.show) { selectedPerson = d.show; selectedTerminal = ''; }
-      if (tab === 'people' || tab === 'preview') overview = await api('/api/admin/overview');
-      await loadTab();
+      if (d.show) {
+        selectedPerson = d.show;
+        selectedPersonLabel = personLabel(peopleView.people.find(person => String(person.id) === d.show));
+        selectedTerminal = '';
+      }
+      try { await loadTab(); }
+      catch (error) {
+        tab = previousTab;
+        [selectedPerson, selectedPersonLabel, selectedTerminal] = previousFilters;
+        throw error;
+      }
       render();
       const selected = admin.querySelector('.admin-navigation [aria-current="page"]');
       (selected?.closest('details')?.querySelector('summary') || selected)?.focus();
+    }
+    if (d.peopleSort) {
+      clearTimeout(searchTimer);
+      const key = d.peopleSort;
+      const previousSort = peopleSort;
+      peopleSort = {key, direction: key === peopleSort.key && peopleSort.direction === 'ascending' ? 'descending' : 'ascending'};
+      try { await updatePeopleTable(1, `[data-people-sort="${key}"]`); }
+      catch (error) { peopleSort = previousSort; throw error; }
+    }
+    if (d.peoplePage) {
+      clearTimeout(searchTimer);
+      const page = peopleView.search === search ? Number(d.peoplePage) : 1;
+      await updatePeopleTable(page, '[data-people-page="' + d.peoplePage + '"]:enabled');
+    }
+    if ('journalAccount' in d) await chooseJournalAccount();
+    if (d.accountPage) {
+      clearTimeout(searchTimer);
+      await loadAccountOptions(Number(d.accountPage));
+      editor.querySelector('[data-account-page]:enabled')?.focus();
+    }
+    if ('journalSelect' in d) {
+      const previousPerson = [selectedPerson, selectedPersonLabel];
+      selectedPerson = d.journalSelect;
+      selectedPersonLabel = selectedPerson ? button.querySelector('span').textContent : '';
+      try { await loadJournal(); }
+      catch (error) { [selectedPerson, selectedPersonLabel] = previousPerson; throw error; }
+      editor.close();
+      render();
+      document.getElementById('journal-account-button').focus();
+      sessionTimer();
     }
     if ('auditNext' in d && audit.next) {
       await loadAudit(auditPage + 1, audit.next);
@@ -840,10 +1068,26 @@ document.addEventListener('click', async event => {
       sessionTimer();
     }
     if (d.productCategory) { productCategory = d.productCategory; render(); }
+    if (d.productMove && d.neighbor) {
+      try {
+        await api('/api/admin/product-order', {group: productCategory, id: Number(d.productMove), neighbor: Number(d.neighbor)});
+      } catch (error) {
+        if (error.status !== 409) throw error;
+        notify(error.message);
+      }
+      await loadTab();
+      render();
+      admin.querySelector(`[data-product-move="${d.productMove}"]:enabled`)?.focus();
+      sessionTimer();
+    }
     if ('more' in d) { await loadJournal(true); render(); }
     if ('paypalMore' in d) { await loadPayments(true); render(); sessionTimer(); }
     if (d.paypalConfirm) resolvePaypal(Number(d.paypalConfirm), true);
     if (d.paypalReject) resolvePaypal(Number(d.paypalReject), false);
+    if (d.paypalStorno) {
+      const booking = Number(d.paypalStorno);
+      reverseEntry(booking, payments.payments.find(row => row.booking === booking));
+    }
     if ('paypalSettings' in d) editPaypalSettings();
     if (d.resetPin) resetPin(Number(d.resetPin));
     if ('addAdmin' in d) editAdmin();
@@ -861,11 +1105,12 @@ document.addEventListener('click', async event => {
     if (d.product) editProduct(Number(d.product));
     if (d.archive) archiveProduct(Number(d.archive));
     if (d.deleteProduct) deleteProduct(Number(d.deleteProduct));
+    if ('personCreate' in d) createPerson();
     if (d.person) editPerson(Number(d.person));
     if (d.closeAccount) closeAccount(Number(d.closeAccount));
     if (d.book) bookPerson(Number(d.book));
     if (d.reverse) reverseEntry(Number(d.reverse));
-    if (d.capture) captureCard(Number(d.capture));
+    if (d.capture) await captureCard(Number(d.capture));
     if (d.tab || d.show || 'more' in d || d.capture) sessionTimer();
   } catch (error) {
     handleError(error);
@@ -875,20 +1120,31 @@ document.addEventListener('click', async event => {
 });
 
 document.addEventListener('change', async event => {
-  if (event.target.name === 'category' && editor.open && editor.querySelector('[name=icon]')) {
-    editor.querySelector('[name=icon]').value = iconDefaults[event.target.value];
-  }
+  const field = event.target;
   const filters = {
-    'journal-person': value => { selectedPerson = value; },
-    'journal-terminal': value => { selectedTerminal = value; },
-    'payment-status': value => { paymentStatus = value; },
-    'report-month': value => { reportMonth = value; },
-    'report-terminal': value => { reportTerminal = value; },
+    'journal-terminal': () => { selectedTerminal = field.value; return loadJournal(); },
+    'journal-reversals': async () => {
+      const previous = showReversals;
+      showReversals = field.checked;
+      try { await loadJournal(); }
+      catch (error) { field.checked = showReversals = previous; throw error; }
+    },
+    'payment-status': () => { paymentStatus = field.value; return loadPayments(); },
+    'report-month': () => { reportMonth = field.value; return loadReport(); },
+    'report-terminal': () => { reportTerminal = field.value; return loadReport(); },
   };
-  if (!filters[event.target.id] || busy) return;
-  filters[event.target.id](event.target.value);
+  if (!session || !Object.hasOwn(filters, field.id)) return;
+  if (busy) {
+    if (field.id === 'journal-reversals') field.checked = showReversals;
+    return;
+  }
   busy = true;
-  try { await loadTab(); render(); sessionTimer(); } catch (error) { handleError(error); } finally { busy = false; }
+  try {
+    await filters[field.id]();
+    render();
+    document.getElementById(field.id)?.focus({preventScroll: true});
+    sessionTimer();
+  } catch (error) { handleError(error); } finally { busy = false; }
 });
 
 document.addEventListener('input', event => {
@@ -896,9 +1152,21 @@ document.addEventListener('input', event => {
     document.getElementById('terms-preview').innerHTML = formattedTerms(event.target.value);
     return;
   }
-  if (event.target.id !== 'person-search') return;
-  search = event.target.value;
-  document.getElementById('people-table').innerHTML = peopleTable();
+  const field = event.target;
+  if (field.id === 'person-search') {
+    search = field.value;
+    ++peopleRequest;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      if (tab === 'people' && field.isConnected) updatePeopleTable().catch(handleError);
+    }, 220);
+  } else if (field.id === 'journal-account-search') {
+    ++accountRequest;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      if (field.isConnected) loadAccountOptions();
+    }, 220);
+  }
 });
 
 setup();

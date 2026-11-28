@@ -1,18 +1,19 @@
 """Fast behavioural regressions without a database or terminal hardware."""
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
 import io
 import json
-from pathlib import Path
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from threading import Event, RLock, Thread
+from unittest.mock import Mock, patch
+from xml.etree import ElementTree as ET
 
 import server
 import store
@@ -50,12 +51,12 @@ class ManualTimeoutTests(unittest.TestCase):
         return self.app.kiosk_route(self.terminal, "POST", "/api/kiosk/" + action,
                                    body or {}, self.cookies)[0]
 
-    def test_manual_start_has_a_visit_and_fifteen_second_deadline(self):
+    def test_manual_start_has_a_visit_and_twenty_second_deadline(self):
         state = self.call("manual-start")
         self.assertEqual(state["stage"], "manual")
         self.assertTrue(state["visit"])
         self.assertGreater(state["remaining"], 14)
-        self.assertLessEqual(state["remaining"], 15)
+        self.assertLessEqual(state["remaining"], 20)
 
     def test_abandoned_manual_login_expires_and_erases_visit(self):
         state = self.call("manual-start")
@@ -73,7 +74,7 @@ class ManualTimeoutTests(unittest.TestCase):
         clock = server.monotonic() + 9
         with patch("server.monotonic", return_value=clock):
             self.call("activity", {"visit": state["visit"]})
-        self.assertEqual(self.terminal.kiosk["until"], clock + 15)
+        self.assertEqual(self.terminal.kiosk["until"], clock + 20)
 
     def test_stale_activity_cannot_extend_another_visit(self):
         self.call("manual-start")
@@ -244,7 +245,9 @@ class HttpBoundaryTests(unittest.TestCase):
         response = {}
         def start(status, headers):
             response["status"] = int(status.split()[0]); response["headers"] = dict(headers)
-        response["body"] = json.loads(b"".join(self.http(environ, start)))
+        output = b"".join(self.http(environ, start))
+        response["body"] = (json.loads(output) if response["headers"]["Content-Type"].startswith("application/json")
+                            else output.decode())
         return response
 
     def test_admin_requires_authentication(self):
@@ -267,6 +270,20 @@ class HttpBoundaryTests(unittest.TestCase):
 
     def test_sensitive_responses_are_not_cached(self):
         self.assertEqual(self.request("/api/admin/overview")["headers"]["Cache-Control"], "no-store")
+
+    def test_preview_frame_policy_only_applies_to_authorized_preview_documents(self):
+        root = "/api/admin/terminal-preview"
+        denied = self.request(root + "/screen")
+        self.assertEqual((denied["status"], denied["headers"]["X-Frame-Options"]), (401, "DENY"))
+        with patch.object(self.app, "route", return_value=(None, None)):
+            shell = self.request(root + "/page")
+            screen = self.request(root + "/screen")
+        self.assertIn('id="preview-screen"', shell["body"])
+        self.assertIn("frame-src 'self'", shell["headers"]["Content-Security-Policy"])
+        self.assertIn('id="screen"', screen["body"])
+        self.assertEqual(screen["headers"]["X-Frame-Options"], "SAMEORIGIN")
+        self.assertIn("frame-ancestors 'self'", screen["headers"]["Content-Security-Policy"])
+        self.assertEqual(self.request("/")["headers"]["X-Frame-Options"], "DENY")
 
     def test_http_serializes_postgres_timestamps(self):
         with patch.object(self.app, "route", return_value=({"at": datetime(2026, 1, 1, tzinfo=timezone.utc)}, None)):
@@ -418,6 +435,86 @@ class InstallerPathTests(unittest.TestCase):
                                             cwd=root, capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stdout.splitlines()[-2:], [str(p) for p in files])
+
+
+class KioskDesktopTests(unittest.TestCase):
+    def boot(self, *args):
+        return subprocess.run([sys.executable, str(ROOT / "pi/kiosk_boot.py"), *args],
+                              capture_output=True, text=True, check=True).stdout
+
+    def test_kiosk_reuses_touch_mapping_and_calibration_from_desktop(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            labwc = home / ".config/labwc"
+            labwc.mkdir(parents=True)
+            rc = labwc / "rc.xml"
+            original = ('<openbox_config xmlns="http://openbox.org/3.4/rc">\n'
+                        '  <keyboard><keybind key="F7"><action name="ShowMenu"/></keybind></keyboard>\n'
+                        '  <touch deviceName="Touch A" mapToOutput="DSI-2" mouseEmulation="yes"/>\n'
+                        '  <touch><deviceName>Touch B</deviceName><mouseEmulation>yes</mouseEmulation></touch>\n'
+                        '  <libinput><device category="touch"><calibrationMatrix>1 0 0 0 1 0</calibrationMatrix>'
+                        '</device></libinput>\n</openbox_config>\n')
+            rc.write_text(original, encoding="utf-8")
+            config = ET.fromstring(self.boot("rc", folder))
+            self.assertEqual([device.attrib for device in config.findall("./touch")], [
+                {"deviceName": "Touch A", "mapToOutput": "DSI-2", "mouseEmulation": "no"},
+                {"deviceName": "Touch B", "mouseEmulation": "no"}])
+            self.assertEqual(config.findtext("./libinput/device/calibrationMatrix"), "1 0 0 0 1 0")
+            self.assertEqual([action.get("name") for action in config.findall(".//action")], ["Focus", "Focus"])
+            self.assertEqual(rc.read_text(encoding="utf-8"), original)
+
+    def test_autostart_carries_only_scale_and_keeps_cursor_theme(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            labwc = home / ".config/labwc"
+            labwc.mkdir(parents=True)
+            autostart = labwc / "autostart"
+            launch = "/opt/kaffeekasse-terminal/start-kiosk.sh"
+            original = f"custom-start &\nKIOSK_SCALE=1.5 {launch} &\n"
+            autostart.write_text(original, encoding="utf-8")
+            environment = labwc / "environment"
+            environment.write_text("XKB_DEFAULT_LAYOUT=de\nXCURSOR_THEME=PiXflat\n", encoding="utf-8")
+            scale = self.boot("saved-scale", autostart).strip()
+            self.assertEqual(self.boot("autostart", scale), f"KIOSK_SCALE=1.5 {launch} &\n")
+            self.assertEqual(self.boot("autostart", ""), f"{launch} &\n")
+            self.boot("cursor", folder)
+            self.boot("cursor", folder)
+            self.assertEqual(autostart.read_text(encoding="utf-8"), original)
+            self.assertEqual(environment.read_text(encoding="utf-8").splitlines(),
+                             ["XKB_DEFAULT_LAYOUT=de", "XCURSOR_THEME=PiXflat"])
+            cursors = home / ".icons/KoSTbar-Transparent/cursors"
+            data = (cursors / "default").read_bytes()
+            self.assertEqual(data[:4], b"Xcur")
+            self.assertEqual(data[-4:], bytes(4))
+            self.assertEqual(data, (cursors / "left_ptr").read_bytes())
+
+    def test_browser_policies_allow_only_expected_navigation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            profile = Path(folder) / "device.json"
+            for authority, browser_filter in (
+                ("kostbar.internal.lan:18443", "https://.kostbar.internal.lan:18443"),
+                ("kostbar.example.org", "https://.kostbar.example.org:443"),
+                ("192.0.2.25:18443", "https://.192.0.2.25:18443"),
+            ):
+                with self.subTest(authority=authority):
+                    profile.write_text(json.dumps({"origin": f"https://{authority}"}), encoding="utf-8")
+                    policy = json.loads(self.boot("policy", profile))
+                    self.assertEqual(policy["URLAllowlist"], [browser_filter, "https://.github.com:443/beilo1/kostbar"])
+                    self.assertEqual(policy["URLBlocklist"], [
+                        "*", "file://*", "chrome://*", f"{browser_filter}/admin", f"{browser_filter}/api/admin"])
+                    self.assertFalse(policy["AllowFileSelectionDialogs"])
+                    self.assertFalse(policy["RemoteDebuggingAllowed"])
+                    self.assertEqual(policy["DownloadRestrictions"], 3)
+                    self.assertEqual(policy["DeveloperToolsAvailability"], 2)
+
+    def test_browser_policy_rejects_noncanonical_origins(self):
+        with tempfile.TemporaryDirectory() as folder:
+            profile = Path(folder) / "device.json"
+            for origin in ("http://kostbar.example.org", "https://kostbar.example.org:99999",
+                           "https://kostbar.example.org/admin", "https://*.example.org"):
+                with self.subTest(origin=origin), self.assertRaises(subprocess.CalledProcessError):
+                    profile.write_text(json.dumps({"origin": origin}), encoding="utf-8")
+                    self.boot("policy", profile)
 
 
 if __name__ == "__main__":

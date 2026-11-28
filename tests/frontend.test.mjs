@@ -7,7 +7,10 @@ import vm from 'node:vm';
 import {acceptsState, canExtendVisit, sessionViewChanged} from '../static/kiosk-session.js';
 import {keyboardMarkup, pinField} from '../static/kiosk-keyboard.js';
 import {loyaltyCardMarkup} from '../static/loyalty-card.js';
-import {shopMarkup} from '../static/shop-view.js';
+import {shopMarkup, showCatalog, terminalCategory} from '../static/shop-view.js';
+import {esc} from '../static/shared.js';
+import {mountProjectFooter, projectNotice, PROJECT_URL} from '../static/site-chrome.js';
+import {columnHeading, table} from '../static/ui-table.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const kiosk = fs.readFileSync(path.join(root, 'static/kiosk.js'), 'utf8');
@@ -31,19 +34,43 @@ function timerContext(stage, seconds) {
     timeoutDialog: {open: false, showModal() {this.open = true;}, close() {this.open = false;}},
     timeoutCountdown: {}, INACTIVITY_WARNING_SECONDS: 5,
     canExtendVisit,
-    applyState(next) {calls.push(['state', next]);}, kioskPath: p => p,
+    applyState(next) {calls.push(['state', next]);},
     kioskApi(p, body) {calls.push(['api', p, body]); return Promise.resolve({remaining: 15});},
   };
   return {context, calls};
 }
 
 test('masked PIN fields and touch keypad accept four digits including zero', () => {
+  assert.match(pinField('pin', 'Vierstellige PIN'), /class="kiosk-entry-label">Vierstellige PIN/);
   assert.match(pinField('pin', 'PIN'), /type="password"/);
   assert.match(pinField('pin_confirmation', 'PIN bestätigen'), /name="pin_confirmation"/);
   assert.match(pinField('pin', 'PIN'), /pattern="\[0-9\]\{4\}"/);
   const keys = Array.from(keyboardMarkup(false, true).matchAll(/data-key="([^"]+)"/g), match => match[1]);
   assert.deepEqual(keys, [...'1234567890', 'delete', 'next']);
   assert.equal(canExtendVisit({stage: 'pin-setup', visit: 'visit'}), true);
+});
+
+test('terminal preview scales the frame without changing its reference viewport', () => {
+  const markup = fs.readFileSync(path.join(root, 'static/terminal-preview.html'), 'utf8');
+  const source = fs.readFileSync(path.join(root, 'static/preview-screen.js'), 'utf8');
+  const viewport = {};
+  const iframe = {width: '1280', height: '800', style: {}};
+  let resize;
+  assert.match(markup, /id="preview-screen"[^>]*width="1280" height="800"/);
+  vm.runInNewContext(source.slice(source.indexOf('const viewport')), {
+    document: {getElementById: id => id === 'preview-screen' ? iframe : viewport},
+    location: {search: '?terminal=a'}, URLSearchParams,
+    PREVIEW_SCREEN: '/api/admin/terminal-preview/screen',
+    ResizeObserver: class {
+      constructor(callback) { resize = callback; }
+      observe(element) { assert.equal(element, viewport); }
+    },
+  });
+  resize([{contentRect: {width: 800}}]);
+  assert.equal(iframe.style.transform, 'scale(0.625)');
+  assert.equal(iframe.width, '1280');
+  assert.equal(iframe.height, '800');
+  assert.equal(iframe.src, '/api/admin/terminal-preview/screen?terminal=a');
 });
 
 test('manual login fields are cleared by the same expiry path as a shop session', () => {
@@ -171,7 +198,7 @@ test('archive and reactivate submit only the desired status from a stale product
   for (const active of [1, 0]) {
     const calls = [];
     const context = {
-      overview: {products: [{id: 7, name: 'Old name', cents: 50, terminals: ['a'], active}]},
+      productsView: {products: [{id: 7, name: 'Old name', cents: 50, terminals: ['a'], active}]},
       esc: String,
       modal: (title, html, label, confirm) => confirm(),
       api: (path, payload) => calls.push([path, JSON.parse(JSON.stringify(payload))]),
@@ -187,8 +214,9 @@ test('admin journal shows escaped reversal details, the reason and the original 
       id: 2, reverses: 1, kind: 'reversal', cents: 130, note: 'Grund <b>spät</b>',
       items: [{name: 'Kaffee <alt>', quantity: 1, price: 130}],
     }], next: null},
-    overview: {people: [], terminals: {}},
-    selectedPerson: '',
+    sites: {terminals: {}, retired_terminals: {}},
+    selectedPersonLabel: '',
+    showReversals: false,
     selectedTerminal: '',
     esc: value => String(value).replaceAll('<', '&lt;').replaceAll('>', '&gt;'),
     euro: String,
@@ -202,37 +230,173 @@ test('admin journal shows escaped reversal details, the reason and the original 
   const script = section(admin, 'function historicalSites(', 'function editProduct(') +
     section(admin, 'function journalPanel(', 'function consentCell(');
   const rendered = vm.runInNewContext(script + '\njournalPanel();', context);
+  assert.match(rendered, /class="pill danger">Storno<\/span>/);
   assert.match(rendered, /Kaffee &lt;alt&gt;/);
   assert.match(rendered, /Grund &lt;b&gt;spät&lt;\/b&gt;/);
   assert.match(rendered, /Zu Kauf #1/);
+  assert.match(rendered, /Stornos anzeigen<span class="journal-check"><input type="checkbox" id="journal-reversals"\s*>/);
+  assert.match(rendered, /id="journal-account-label">Konto<\/label>/);
+  assert.match(rendered, /data-journal-account><span>Alle<\/span>/);
+  context.showReversals = true;
+  assert.match(vm.runInNewContext(script + '\njournalPanel();', context), /id="journal-reversals" checked/);
   context.journal.entries[0].items = [];
   context.journal.entries[0].reverses = null;
   const expired = vm.runInNewContext(script + '\njournalPanel();', context);
   assert.match(expired, /Grund &lt;b&gt;spät&lt;\/b&gt;/);
   assert.doesNotMatch(expired, /Kaffee|Zu Kauf/);
+  context.journal.entries[0].kind = 'purchase';
+  context.journal.entries[0].reversed_by = 3;
+  context.kinds.purchase = 'Kauf';
+  assert.match(vm.runInNewContext(script + '\njournalPanel();', context), /class="pill good">Kauf<\/span>/);
 });
 
-test('admin people search shows stamp progress and redeemed totals for each account', () => {
+test('admin people renders the server page in order and keeps account fields and card labels', () => {
+  const loyalty = {stamps: 0, target: 10, redeemed: 0};
   const context = {
-    overview: {people: [
-      {id: 1, first: 'Alicia', balance: 0, loyalty: {stamps: 4, target: 10, redeemed: 1}},
-      {id: 2, first: 'Bruno', balance: 0, loyalty: {stamps: 0, target: 10, redeemed: 0}},
-    ], card_types: {}, card_media: {}},
-    search: '', personLabel: p => p.first, personName: p => p.first, esc: String,
-    dateTime: () => '', amount: String, consentCell: () => '', rowAction: () => '', exportLink: () => '',
-    table: (labels, rows) => ({labels, rows}),
+    peopleView: {people: [
+      {id: 1, last: 'Ährens', first: 'Alicia', department: 'R 10', balance: -1000, card_medium: 'badge',
+        terms_current: true, manual_enabled: true, consents: [{version: 'historical-policy-id'}],
+        loyalty: {stamps: 4, target: 10, redeemed: 1}},
+      {id: 2, last: 'Berg', first: 'Bruno', department: 'R 2', balance: 90, card_type: 'classic', loyalty},
+      {id: 3, last: 'Caro', first: 'Anna', department: 'R 3 <Nord>', balance: -90, card_type: 'classic',
+        card_medium: 'badge', loyalty},
+      {id: 4, last: 'Dorn', first: 'Dana', department: '', balance: 1000, loyalty},
+    ], card_types: {classic: 'MIFARE Classic'}, card_media: {badge: 'Dienstausweis'}},
+    esc, peopleSort: {key: 'last', direction: 'ascending'},
+    columnHeading, table, dateTime: () => '', amount: String,
+    rowAction: action => `<button data-test-action="${action}"></button>`,
+    exportLink: () => '<button data-test-action="export"></button>',
   };
-  const render = () => vm.runInNewContext(section(admin, 'function peopleRows()', 'function peoplePanel()') +
-    '\npeopleTable();', context);
+  const script = section(admin, 'const peopleSortKeys', 'let session') +
+    section(admin, 'function consentCell(', 'function peoplePanel(');
+  const render = () => vm.runInNewContext('(() => {\n' + script + '\nreturn peopleTable();\n})()', context);
+  const ids = html => Array.from(html.matchAll(/Konto #(\d+)/g), match => Number(match[1]));
   const all = render();
-  assert.ok(all.labels.includes('Sammelkarte'));
-  assert.match(all.rows, /4\/10/);
-  assert.match(all.rows, /1 Gratisgetränk eingelöst/);
-  context.search = 'bruno';
-  const filtered = render();
-  assert.match(filtered.rows, /0\/10/);
-  assert.match(filtered.rows, /0 Gratisgetränke eingelöst/);
-  assert.doesNotMatch(filtered.rows, /Alicia/);
+  assert.match(all, /class="consent-status"><span class="pill good">Bestätigt<\/span><\/td>/);
+  assert.match(all, /class="consent-status"><span class="pill off">Offen<\/span><\/td>/);
+  assert.doesNotMatch(all, /historical-policy-id|Frühere Bestätigungen/);
+  assert.match(all, /<th scope="col" aria-sort="ascending">\s*<button[^>]+data-people-sort="last">Name/);
+  assert.match(all, /<td><strong>Ährens<\/strong><\/td><td><strong>Alicia<\/strong><\/td>\s*<td>R 10<\/td>/);
+  assert.match(all, /<th scope="col">Aktionen<\/th><th scope="col">Kontodetails<\/th>/);
+  const groups = Array.from(all.matchAll(/class="action-list account-action-row">([^]*?)<\/div>/g),
+    match => Array.from(match[1].matchAll(/data-test-action="([^"]+)"/g), action => action[1]));
+  assert.deepEqual(groups.slice(0, 2), [['book', 'person', 'capture', 'show'], ['export', 'reset-pin', 'close-account']]);
+  assert.match(all, /<td class="account-details"><strong>Konto #1<\/strong>/);
+  assert.match(all, /<td>R 3 &lt;Nord&gt;<\/td>/);
+  assert.match(all, /4\/10/);
+  assert.match(all, /1 Gratisgetränk eingelöst/);
+  assert.match(all, /Konto #1[^]*?<small>Dienstausweis<\/small>/);
+  assert.match(all, /Konto #2[^]*?<small>MIFARE Classic<\/small>/);
+  assert.match(all, /Konto #3[^]*?<small>Dienstausweis · MIFARE Classic<\/small>/);
+  assert.match(all, /Konto #4[^]*?<small>Kartentyp nicht bestimmt<\/small>/);
+  assert.equal((all.match(/Kartentyp nicht bestimmt/g) ?? []).length, 1);
+  assert.deepEqual(ids(all), [1, 2, 3, 4]);
+  context.peopleView.people = [context.peopleView.people[2], context.peopleView.people[1]];
+  context.peopleSort = {key: 'balance', direction: 'descending'};
+  const page = render();
+  assert.deepEqual(ids(page), [3, 2]);
+  assert.match(page, /aria-sort="descending"[^]*?data-people-sort="balance"/);
+  assert.match(page, /0\/10/);
+  assert.match(page, /0 Gratisgetränke eingelöst/);
+  assert.doesNotMatch(page, /Alicia/);
+});
+
+test('the shared footer opens the repository dialog and keeps the Berlin copyright year', t => {
+  const year = {};
+  const trigger = new EventTarget();
+  const close = new EventTarget();
+  const dialog = new EventTarget();
+  const license = new EventTarget();
+  dialog.setAttribute = () => {};
+  dialog.querySelector = selector => selector === '.project-license' ? license : close;
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; dialog.dispatchEvent(new Event('close')); };
+  let focused = false;
+  trigger.focus = () => { focused = true; };
+  const footer = {
+    querySelector: selector => selector === 'button' ? trigger : year,
+    ownerDocument: {createElement: () => dialog, body: {append: element => assert.equal(element, dialog)}},
+  };
+  let update;
+  t.mock.method(globalThis, 'setInterval', callback => { update = callback; });
+  t.mock.timers.enable({apis: ['Date'], now: new Date('2026-12-31T22:59:59Z')});
+  mountProjectFooter(footer);
+  assert.equal(year.textContent, '2026');
+  t.mock.timers.tick(1000);
+  update();
+  assert.equal(year.textContent, '2026-2027');
+  assert.match(footer.innerHTML, /aria-haspopup="dialog"[^>]*>beilo1\/kostbar/);
+  assert.match(dialog.innerHTML, /id="project-title">Projekt und Lizenz/);
+  assert.ok(dialog.innerHTML.includes(projectNotice({showTitle: false})));
+  assert.equal(projectNotice().replace('<h2>Projekt und Lizenz</h2>', ''), projectNotice({showTitle: false}));
+  assert.ok(dialog.innerHTML.includes(`href="${PROJECT_URL}"`));
+  assert.match(dialog.innerHTML, /src="\/static\/project-qr.svg"/);
+  trigger.dispatchEvent(new Event('click'));
+  assert.equal(dialog.open, true);
+  close.dispatchEvent(new Event('click'));
+  assert.equal(dialog.open, false);
+  assert.equal(focused, true);
+});
+
+test('the public legal pages both return to the same kiosk page', () => {
+  for (const page of ['terms', 'privacy']) {
+    const html = fs.readFileSync(path.join(root, 'static', page + '.html'), 'utf8');
+    assert.match(html, /href="\/">Zurück zur Kasse<\/a>/);
+    assert.match(html, /data-project-footer/);
+    assert.doesNotMatch(html, /INFORMATION ZUR KoSTbar/);
+  }
+});
+
+test('admin loads only the active panel and passes the reversal filter to the journal cursor', async () => {
+  const requests = [];
+  const context = {
+    URLSearchParams, tab: 'journal', selectedPerson: '7', selectedTerminal: 'b', showReversals: false,
+    session: {super_admin: false}, peopleRequest: 0, peopleSort: {key: 'balance', direction: 'descending'},
+    search: 'Name Referat', journal: {entries: []},
+    async api(path) {
+      requests.push(path);
+      if (path.startsWith('/api/admin/journal?')) return {entries: [], next: 42};
+      if (path.startsWith('/api/admin/people?')) return {people: [{id: 7}], page: 2};
+      if (path.startsWith('/api/admin/payments?')) return {payments: [], next: null};
+      return {};
+    },
+  };
+  const source = section(admin, 'async function loadJournal(', 'function sessionTimer(');
+  const js = vm.createContext(context);
+  vm.runInContext(source, js);
+  await vm.runInContext('loadTab()', js);
+  assert.deepEqual(requests.splice(0), ['/api/admin/journal?reversals=0&person=7&terminal=b', '/api/admin/sites']);
+  context.showReversals = true;
+  await vm.runInContext('loadJournal();', js);
+  await vm.runInContext('loadJournal(true);', js);
+  assert.deepEqual(requests.splice(0), ['/api/admin/journal?reversals=1&person=7&terminal=b',
+    '/api/admin/journal?reversals=1&person=7&terminal=b&before=42']);
+  context.tab = 'people';
+  await vm.runInContext('loadTab(2)', js);
+  assert.deepEqual(requests.splice(0), ['/api/admin/people?search=Name+Referat&page=2&sort=balance&direction=descending']);
+  context.tab = 'payments';
+  context.paymentStatus = 'pending';
+  await vm.runInContext('loadTab()', js);
+  assert.deepEqual(requests, ['/api/admin/payments?status=pending', '/api/admin/sites']);
+});
+
+test('a late account search response cannot replace the newer page', async () => {
+  const resolve = [];
+  const context = {
+    URLSearchParams, tab: 'people', session: {}, peopleRequest: 0, search: 'Alt',
+    peopleSort: {key: 'last', direction: 'ascending'},
+    api: () => new Promise(done => resolve.push(done)),
+  };
+  const js = vm.createContext(context);
+  vm.runInContext(section(admin, 'async function loadPeople(', 'async function loadReport('), js);
+  const older = vm.runInContext('loadPeople()', js);
+  context.search = 'Neu';
+  const newer = vm.runInContext('loadPeople()', js);
+  resolve[1]({people: [{id: 2}], page: 1});
+  assert.equal(await newer, true);
+  resolve[0]({people: [{id: 1}], page: 1});
+  assert.equal(await older, false);
+  assert.equal(context.peopleView.people[0].id, 2);
 });
 
 test('technical view shows cleanup failure and the last successful run', () => {
@@ -253,4 +417,27 @@ test('technical view shows cleanup failure and the last successful run', () => {
   context.doc.retention.failed_since = null;
   const recovered = vm.runInNewContext(script + '\npackageVersions(doc);', context);
   assert.match(recovered, /Datenbereinigung,Bereit/);
+});
+
+test('the kiosk merges cold and hot beverage presentation and preserves input order and category', () => {
+  const sections = new Map(['#categories', '#category-title', '#category-count', '#products'].map(key => [key, {}]));
+  const products = [
+    {id: 2, name: 'Kaffee', category: 'hot', cents: 100, icon: 'coffee'},
+    {id: 1, name: 'Limo', category: 'cold', cents: 150, icon: 'limo'},
+    {id: 3, name: 'Maoam', category: 'sweet', cents: 50, icon: 'maoam'},
+  ];
+  showCatalog({querySelector: key => sections.get(key)}, {products}, 'drink');
+  assert.equal(sections.get('#category-title').textContent, 'Getränke');
+  const tiles = sections.get('#products').innerHTML;
+  assert.match(tiles, /coffee\.webp/);
+  assert.match(tiles, /Kaffee[\s\S]*Limo/);
+  assert.doesNotMatch(tiles, /Maoam/);
+  assert.equal(terminalCategory(products[0].category), 'drink');
+  assert.equal(products[0].category, 'hot');
+});
+
+test('the shared payment amount field disables browser completion for both payment forms', () => {
+  const paymentForm = section(actions, 'function paymentForm(', '\n  function paypalDetails(');
+  assert.match(paymentForm, /id="payment-form" autocomplete="off"/);
+  assert.match(paymentForm, /name="amount"[^>]*autocomplete="off"/);
 });

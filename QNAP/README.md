@@ -1,6 +1,8 @@
 # QNAP TVS-872XT mit QTS – Neuinstallation
 
-Container Station und Docker Compose müssen vorhanden sein. Per SSH mit deinem Wartungskonto arbeiten. **Den gesamten Projektordner** auf das NAS kopieren, beispielsweise nach `/share/Kaffeekasse/kostbar`; darin müssen unter anderem `configure.py`, `compose.common.yml`, `pi/` und `QNAP/` liegen.
+Container Station und Docker Compose müssen vorhanden sein. Per SSH mit deinem Wartungskonto arbeiten. Für eine Neuinstallation **den gesamten Projektordner** nach `/share/docker/kostbar` kopieren. Darin müssen unter anderem `configure.py`, `compose.common.yml`, `pi/` und `QNAP/` liegen.
+
+Bei einer laufenden Installation den [Update-Ablauf mit Datensicherung und Rückweg](../docs/UPDATE-v40.1.md) verwenden. Die folgenden Schritte richten eine neue Instanz ein.
 
 ## 0. Altinstallation entfernen
 
@@ -17,7 +19,7 @@ Dem NAS die feste LAN-IP `192.168.3.110` zuweisen und den internen DNS-Eintrag `
 Auf dem NAS wird kein lokal installiertes Python benötigt. Im Hauptordner ausführen:
 
 ```bash
-cd /share/Kaffeekasse/kostbar
+cd /share/docker/kostbar
 sudo docker compose version
 sudo docker run --rm \
   --user "$(id -u):$(id -g)" \
@@ -39,7 +41,7 @@ Erzeugt werden **QNAP/.env**, **QNAP/config/server.json** und ein privates Gerä
 Zuerst das [gemeinsame App-Image bereitstellen](../README.md#app-image-bereitstellen). Danach im QNAP-Unterordner arbeiten.
 
 ```bash
-cd /share/Kaffeekasse/kostbar/QNAP
+cd /share/docker/kostbar/QNAP
 sudo chmod 600 .env config/server.json
 sudo chown 10001:10001 config/server.json
 sudo chmod 755 ../nas/init-db.sh
@@ -48,7 +50,7 @@ sudo docker compose -p kostbar up -d
 sudo docker compose -p kostbar ps
 ```
 
-Falls nur `docker-compose` verfügbar ist, dieses Kommando durchgängig anstelle von `docker compose` verwenden und die Konfigurationsprüfung ausführen. Kein Docker-Swarm-Deployment verwenden. Die App läuft als UID/GID `10001:10001` und muss die eingebundene Datei lesen können. PostgreSQL startet mit einem eigenen persistenten Volume. Die App wendet die versionierten Schema-Migrationen automatisch an. Es wird genau eine App-Instanz betrieben.
+Bei einer aktuellen eigenständigen Compose-Installation kannst du `docker-compose` durchgängig anstelle von `docker compose` verwenden. Prüfe die Version und führe die Konfigurationsprüfung aus. Die App läuft als UID/GID `10001:10001` und muss die eingebundene Datei lesen können. PostgreSQL startet mit einem eigenen persistenten Volume. Die App wendet die versionierten Schema-Migrationen automatisch an. Es wird genau eine App-Instanz betrieben.
 
 Alle drei Dienste müssen gesund bzw. gestartet sein. Bei Fehlern:
 
@@ -57,7 +59,7 @@ sudo docker compose -p kostbar logs --tail=80 db app proxy
 sudo docker compose -p kostbar exec app python server.py schema-status
 ```
 
-`schema-status` muss die Versionen **1 bis 6** mit `v35_baseline` als erster Version anzeigen. Bei `address already in use` den Portbeleg prüfen oder einen freien Port über `--origin` bei der erstmaligen Konfiguration wählen. Bei `password authentication failed` zusammen mit `Skipping initialization` wurden alte DB-Daten mit neuen Zugangsdaten vermischt. Prüfe dann, zu welcher Installation das Volume gehört. Bei einer bestätigten Altinstallation folge Schritt 0. Prüfe anschließend, dass das Projekt `kostbar` mit einem leeren Datenvolume startet.
+`schema-status` muss die Versionen **1 bis 8** mit `v35_baseline` als erster Version anzeigen. Bei `address already in use` den Portbeleg prüfen oder einen freien Port über `--origin` bei der erstmaligen Konfiguration wählen. Bei `password authentication failed` zusammen mit `Skipping initialization` wurden alte DB-Daten mit neuen Zugangsdaten vermischt. Prüfe dann, zu welcher Installation das Volume gehört. Bei einer bestätigten Altinstallation folge Schritt 0. Prüfe anschließend, dass das Projekt `kostbar` mit einem leeren Datenvolume startet.
 
 ## 4. Super-Admin und HTTPS-Vertrauen
 
@@ -87,7 +89,7 @@ Erwartet: `{"ok": true}`. Falls das NAS seine eigene gebundene LAN-IP nicht erre
 
 ## 5. Terminals einrichten
 
-Die Paketinstallation im PSK-WLAN und die Umstellung auf EAP-TLS nach der [Terminal-Anleitung](../docs/TERMINALS.md) durchführen. Den gemeinsamen Ordner `pi/` aus dem Hauptverzeichnis, die öffentliche `caddy-root.crt` und das passende Pi-Profil übertragen. Das bei der Installation erzeugte Profil für A liegt in `QNAP/config/terminal-a.json`. In **Verkauf → Verkaufspunkte** kannst du weitere Standorte anlegen und das jeweilige Profil herunterladen.
+Die Paketinstallation im PSK-WLAN und die Umstellung auf WPA2-Enterprise mit PEAP/MSCHAPv2 nach der [Terminal-Anleitung](../docs/TERMINALS.md) durchführen. Den gemeinsamen Ordner `pi/` aus dem Hauptverzeichnis, die öffentliche `caddy-root.crt` und das passende Pi-Profil übertragen. Das bei der Installation erzeugte Profil für A liegt in `QNAP/config/terminal-a.json`. In **Verkauf → Verkaufspunkte** kannst du weitere Standorte anlegen und das jeweilige Profil herunterladen.
 
 Der bekannte Zertifikatstest auf dem fertig eingerichteten Pi lautet:
 
@@ -101,3 +103,5 @@ sudo -u kaffeekasse -- curl -fsS --max-time 10 \
 Das Dienstkonto ist erforderlich, weil `/etc/kaffeekasse-terminal` absichtlich `root:kaffeekasse` und Modus `0750` hat. Ein Aufruf als normaler Wartungsbenutzer kann deshalb `curl: (77)` liefern. Die Verzeichnisrechte dafür nicht öffnen und die Zertifikatsprüfung nicht abschalten.
 
 Danach [Betrieb und Abnahme](../docs/BETRIEB.md) durchführen. Das Docker-Datenvolume und Sicherungen müssen am tatsächlichen NAS-Speicherort in das gewünschte Verschlüsselungs- und Backupkonzept einbezogen sein.
+
+Den täglichen lokalen XLSX-Saldenexport und die 90-Tage-Bereinigung beschreibt [der Update-Leitfaden](../docs/UPDATE-40.1.0.md#4-täglichen-saldenexport-einrichten).

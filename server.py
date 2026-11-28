@@ -16,13 +16,17 @@ import sys
 from threading import BoundedSemaphore, Event, RLock, Thread
 from time import monotonic, time
 
+import admin_operations
 import finance
 import kiosk_state
-import store as data
 import schema_migrations
+import store as data
 import technical_docs
-from configure import config, device_profile, paypal_url, required_text, token, valid_origin, valid_terminal_id
+from configure import config, device_profile, paypal_url, token, valid_origin, valid_terminal_id
+from kiosk_state import Stage
 from pi.card_types import CARD_TYPES
+from policy_documents import document_body, load_documents, terms_document
+from validation import admin_name, number, request_id, string, terminal_pin
 from web import WsgiApp
 
 PAIR_COOKIE = "__Host-kk_pair"
@@ -30,10 +34,11 @@ DEVICE_COOKIE = "__Host-kk_device"
 PAIR_LIFETIME = 300
 READER_LIFETIME = 10
 DEVICE_LIFETIME = 34560000
-SESSION_IDLE = 15
+SESSION_IDLE = 20
 MANUAL_WINDOW = 900
 MANUAL_LIMIT = 5
-RECEIPT_SECONDS = 5
+RECEIPT_SECONDS = 10
+CASH_RECEIPT_SECONDS = 8
 TERMINAL_ONLINE_SECONDS = 10
 TERMINAL_ADMIN_ACTIONS = ("/api/admin/terminal-create", "/api/admin/terminal", "/api/admin/terminal-delete",
                           "/api/admin/terminal-profile", "/api/admin/kiosk-pair", "/api/admin/kiosk-unpair")
@@ -42,7 +47,6 @@ PREVIEW_QUOTE_PATH = "/api/admin/terminal-preview/quote"
 PREVIEW_QR_PATH = "/api/admin/terminal-preview/paypal.svg"
 PREVIEW_PAYPAL_LABEL = "KoSTbar-Testzahlung"
 PAYPAL_SETTINGS_LOCK = 739310483
-CARD_MEDIA = {"badge": "Dienstausweis", "fob": "NFC-Schlüsselanhänger", "other": "Sonstiges"}
 ADMIN_IDLE = 600
 ADMIN_MAX = 8 * 3600
 ADMIN_FAILURE_WINDOW = 300
@@ -50,186 +54,6 @@ ADMIN_ACCOUNT_LIMIT = 8
 ADMIN_IP_LIMIT = 20
 ADMIN_RATE_MAX_KEYS = 4096
 ADMIN_PASSWORD_MIN = 12
-CARD_NOTICE = (
-    "Die Kennung deines Dienstausweises (UID) wird nicht im Klartext gespeichert. "
-    "Für die Wiedererkennung wird daraus mit einem geheimen Schlüssel ein Prüfwert "
-    "(HMAC-SHA-256) gebildet und gespeichert. Die ursprüngliche Kennung wird nur "
-    "während des Lese- und Anmeldevorgangs verarbeitet."
-)
-STORAGE_NOTICE = "Die Datenhaltung auf dem NAS erfolgt auf verschlüsseltem Speicher im internen Netzwerk."
-ADMIN_LOGIN_NOTICE = (
-    "Das Kassen-Team meldet sich für die Verwaltung mit einem persönlichen Anmeldenamen und Passwort an. "
-    "Im Betrieb wird das Passwort verschlüsselt über HTTPS übertragen. Auf dem NAS wird nur ein "
-    "Einweg-Prüfwert (scrypt-Hash) mit einem zufälligen Zusatzwert (Salt) gespeichert. "
-    "Bei der Anmeldung wird der Prüfwert erneut berechnet und verglichen. "
-    "Zum Schutz gegen wiederholte Fehlversuche begrenzt KoSTbar Anmeldungen je Anmeldename und Quell-IP. "
-    "Die Zähler werden vorübergehend im Arbeitsspeicher geführt."
-)
-BOOKING_RETENTION_NOTICE = (
-    "Personenbezogene Buchungsdetails zu Einkäufen, Zahlungen, Stornos und Korrekturen werden auf dem NAS "
-    "höchstens 90 Tage in der laufenden Anwendung vorgehalten und danach automatisch gelöscht. "
-    "Aus älteren Buchungen bleibt je Konto nur der zusammengefasste Saldoübertrag erhalten. "
-    "Offene Beträge und Guthaben bleiben erhalten. Monatsauswertungen enthalten auch danach Summen "
-    "pro Verkaufspunkt und Produkt ohne Kontozuordnung. Offene PayPal-Meldungen verfallen nach 90 Tagen ohne Gutschrift. "
-    "Für bestätigte und abgelehnte Meldungen beginnt die Frist mit der Buchung bzw. Entscheidung. "
-    "Zum Schutz vor Doppelbuchungen bleibt ein Prüfwert bestätigter PayPal-Transaktionen ohne Kontozuordnung erhalten. "
-    "Geschlossene Konten werden nach dem Saldenausgleich und Ablauf der verbleibenden Buchungs- und PayPal-Fristen gelöscht. "
-    "Allgemeine Verwaltungsprotokolle haben eine Frist von 180 Tagen. Sicherungen und Exporte haben eigene Fristen."
-)
-TERMINAL_STORAGE_NOTICE = (
-    "Die Raspberry Pis dienen als Anzeige und Eingabegeräte mit Kartenleser. Sie verarbeiten die für die "
-    "Bedienung nötigen KoSTbar-Daten vorübergehend im Arbeitsspeicher. Eine dauerhafte lokale Speicherung "
-    "von Personen-, Buchungs- oder Saldodaten findet auf den Terminals nicht statt. "
-    "Anwendungslogik und Datenbank laufen zentral auf dem NAS."
-)
-KIOSK_PAIRING_NOTICE = (
-    "Der Browser am Terminal speichert eine Gerätekennung als technisch notwendiges Cookie. "
-    "Sie ordnet das Gerät dem Verkaufspunkt zu. Das Kassen-Team kann diese Zuordnung aufheben."
-)
-TERMINAL_WIFI_NOTICE = (
-    "Bei der Ersteinrichtung beziehen die Terminals Systemupdates über ein WLAN mit gemeinsamem Kennwort. "
-    "Für den Produktivbetrieb melden sich die Raspberry Pis mit je einem Gerätezertifikat am internen WLAN an "
-    "(WPA-Enterprise mit EAP-TLS). Ein zentraler RADIUS-Dienst prüft die Geräteanmeldung. "
-    "Die Verbindung der Terminals zur Kasse läuft über HTTPS."
-)
-KIOSK_TIMEOUT_NOTICE = (
-    f"Am gemeinsam genutzten Terminal endet deine Sitzung nach {SESSION_IDLE} Sekunden ohne Eingabe. "
-    f"Nach einem gebuchten Einkauf oder einer gebuchten Barzahlung wirst du nach {RECEIPT_SECONDS} Sekunden "
-    "automatisch abgemeldet. Dadurch sind deine Kontodaten für die nächste Person am Terminal nicht mehr sichtbar."
-)
-LOYALTY_NOTICE = (
-    "Für jedes bezahlte Heißgetränk erhältst du einen Stempel, auch wenn du mehrere auf einmal kaufst. "
-    "Nach zehn Stempeln wird ein Heißgetränk automatisch gratis. Bei mehreren Heißgetränken im selben "
-    "Warenkorb werden zuerst die günstigsten rabattiert. Gratisgetränke bringen keine Stempel. "
-    "Die Sammelkarte hat kein Ablaufdatum und gilt an allen Verkaufspunkten. Bei einem Storno "
-    "wird die Karte entsprechend korrigiert."
-)
-LOYALTY_PRIVACY_NOTICE = (
-    "Für die Sammelkarte wird der aktuelle Punktestand deinem Konto zugeordnet und ohne Ablaufdatum gespeichert. "
-    "Dieser Stand enthält keine Liste von Einkäufen, Produkten, Zeitpunkten oder Verkaufspunkten. "
-    "Buchungsbezogene Angaben zu Stempeln und Gratisgetränken werden zusammen mit den Einzelbuchungen "
-    "nach 90 Tagen gelöscht. Bei der Löschung des Kontos wird auch der Sammelkartenstand gelöscht."
-)
-LOYALTY_ADMIN_PRIVACY_NOTICE = (
-    "KoSTbar speichert zusätzlich die Gesamtzahl der eingelösten Gratisgetränke ohne Ablaufdatum. "
-    "Stornierte Gratisgetränke werden abgezogen. Das Kassen-Team kann beide Zähler pro Konto einsehen. "
-    "Bei der Kontolöschung entfällt auch dieser Zähler."
-)
-PIN_TERMS_NOTICE = (
-    "Bei der Registrierung vergibst und bestätigst du eine vierstellige PIN. "
-    "Damit meldest du dich über die Namenssuche ohne Karte an. "
-    "Wenn du die PIN vergisst, kann das Kassen-Team sie zurücksetzen. "
-    "Bei der nächsten Anmeldung mit Karte vergibst du selbst eine neue PIN."
-)
-TERMS_LIMIT = 16000
-DEFAULT_PRIVACY = {
-    "version": "vorlage-8",
-    "date": "2026-11-22",
-    "template": True,
-    "body": Path(__file__).with_name("privacy.md").read_text(encoding="utf-8").strip(),
-}
-
-
-def document_body(body):
-    raw = body.get("body")
-    if not isinstance(raw, str):
-        raise data.Problem(400, "Text fehlt.")
-    draft = raw.replace("\r\n", "\n").replace("\r", "\n").strip()
-    if not draft or len(draft) > TERMS_LIMIT or any(ord(c) < 32 and c not in "\n\t" for c in draft):
-        raise data.Problem(400, "Der Text muss 1 bis 16.000 Zeichen lang sein.")
-    return draft
-
-
-def string(value, limit, label):
-    try:
-        return required_text(value, limit, label)
-    except ValueError as exc:
-        raise data.Problem(400, str(exc)) from exc
-
-
-def number(value, lo, hi, label):
-    if type(value) is not int or not lo <= value <= hi:
-        raise data.Problem(400, f"{label} liegt außerhalb des erlaubten Bereichs.")
-    return value
-
-
-def flag(value):
-    if type(value) is not bool:
-        raise data.Problem(400, "Ungültiger Status.")
-    return int(value)
-
-
-def request_id(value):
-    if not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{32}", value):
-        raise data.Problem(400, "Ungültige Vorgangskennung.")
-    return value
-
-
-def terminal_pin(value):
-    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}", value):
-        raise data.Problem(400, "Gib eine PIN mit genau vier Ziffern ein.")
-    return value
-
-
-def admin_name(value):
-    if not re.fullmatch(r"[a-z][a-z0-9._-]{2,31}", value):
-        raise ValueError("Adminname: 3–32 Zeichen, Kleinbuchstaben, Ziffern, Punkt, Minus, Unterstrich.")
-    return value
-
-
-def terms_document(cfg):
-    terms = cfg["terms"]
-    version = terms["version"]
-    if not isinstance(version, str) or not re.fullmatch(r"[a-zA-Z0-9._-]{1,40}", version):
-        raise SystemExit("Ungültige terms.version.")
-    document = {
-        "version": version,
-        "contact": string(terms.get("contact_name"), 100, "Ansprechpartner"),
-        "reach": string(terms.get("contact_reach"), 160, "Erreichbarkeit"),
-        "sections": [
-            {"title": "Freiwillige Nutzung", "text": "Das Terminal vereinfacht und digitalisiert die Abrechnung "
-             "der Kaffeekasse. Die Nutzung ist freiwillig. Du kannst weiterhin bar bezahlen. "
-             "Das Kassen-Team verbucht erhaltene Zahlungen bei Bedarf auf deinem Kassenkonto."},
-            {"title": "Was gespeichert wird", "text": "Die Kaffeekasse speichert Vor- und Nachname, eine "
-             "pseudonymisierte Kartenkennung, Einkäufe, Zahlungen, Korrekturen, den jeweiligen Verkaufspunkt "
-             "bei Käufen sowie Version und Zeitpunkt der Zustimmung. Der Saldo ergibt sich aus den Buchungen. "
-             "Dienstbezogene Daten wie Personalnummer, Arbeitszeiten und Zutrittsprotokolle werden nicht erhoben. "
-             "Vom Dienstausweis wird nur die technisch lesbare Kartenkennung verarbeitet. "
-             "Du kannst deine eigenen Buchungen am Terminal einsehen. Die Verwaltung der Konten und das gemeinsame Kassenbuch "
-             "sind dem Kassen-Team vorbehalten."},
-            {"title": "Lokaler Betrieb", "text": "Die Daten werden zentral auf dem NAS im internen Netz gespeichert. "
-             "Für Anmeldung, Einkauf und Barzahlung genügt im laufenden Betrieb das lokale Netz mit gültigen HTTPS-Zertifikaten. "
-             "Die Ersteinrichtung und die Erneuerung eines öffentlich ausgestellten Zertifikats können Internetzugang benötigen. "
-             "PayPal ist optional und wird auf dem eigenen Gerät über das Internet genutzt. "
-             "Beide Raspberry Pis greifen per HTTPS auf das NAS zu. Der Kartenleser ist jeweils am Raspberry Pi angeschlossen."},
-            {"title": "Verwendete Technik", "text": "Auf dem NAS laufen Docker Compose, Caddy, "
-             "ein Python-Backend mit Waitress und Psycopg sowie PostgreSQL. "
-             "Die Oberfläche nutzt HTML, CSS und JavaScript. Auf dem Raspberry Pi zeigt Chromium die Kasse an. "
-             "Der Kartenleser wird über USB, PC/SC (pcscd und libccid) sowie Python mit pyscard angesprochen."},
-        ],
-    }
-
-    if terms.get("department_notice"):
-        stored = document["sections"][1]
-        stored["text"] = stored["text"].replace(
-            "Vor- und Nachname, eine", "Vorname, Nachname, Referat, eine"
-        ).replace("Benutzerverwaltung und Buchungsverlauf sind dem Kassen-Team vorbehalten.",
-                  "Am Terminal ist der eigene Buchungsverlauf sichtbar. Die Benutzerverwaltung und das vollständige Kassenbuch sind dem Kassen-Team vorbehalten.")
-
-    if terms.get("payment_notice"):
-        document["sections"] += [
-            {"title": "Zahlungen", "text": "Eingetragenes Bargeld wird auf Vertrauensbasis sofort gutgeschrieben. "
-             "PayPal-Meldungen werden erst nach Prüfung des Zahlungseingangs durch das Kassen-Team gutgeschrieben. "
-             "Dabei werden Betrag, Referenz und die PayPal-Transaktions-ID gespeichert. "
-             "Der QR-Code öffnet PayPal auf deinem Mobilgerät."},
-        ]
-    document["sections"].append({"title": "Anmeldung ohne Karte", "text": PIN_TERMS_NOTICE})
-    if terms.get("kostbar_brand"):
-        for section in document["sections"]:
-            section["text"] = section["text"].replace("der Kaffeekasse", "von KoSTbar").replace(
-                "Die Kaffeekasse speichert", "KoSTbar speichert"
-            )
-    return document
 
 
 @dataclass
@@ -321,58 +145,16 @@ class App:
                for secret in tokens) or len(set(tokens)) != len(tokens):
             raise SystemExit("Für jedes Terminal ist ein eigener zufälliger Token erforderlich.")
         self.terms = terms_document(cfg)
-        self.version = self.terms["version"]
         self.admins = {}
         self.admin_login_lock = BoundedSemaphore(1)
         self.admin_limits = AdminLoginLimits()
         self.dummy_password = data.admin_password_hash(token())
         data.initialize(db, self.terminals, self.terms)
         with data.connect(db) as conn:
-            self.terms = data.current_terms(conn, self.terms)
-            self.privacy = data.current_privacy(conn, DEFAULT_PRIVACY)
-            data.remember_privacy(conn, self.privacy)
-            privacy_body = self.privacy["body"]
-            for marker, heading, notice in (
-                ("loyalty_privacy_notice_v1", "Sammelkarte", LOYALTY_PRIVACY_NOTICE),
-                ("loyalty_admin_privacy_notice_v1", "Sammelkarte im Admin-Bereich", LOYALTY_ADMIN_PRIVACY_NOTICE),
-            ):
-                added = conn.execute("INSERT INTO settings (key,value) VALUES (%s,'1') ON CONFLICT DO NOTHING",
-                                     (marker,)).rowcount
-                if added and notice not in privacy_body:
-                    privacy_body += f"\n\n## {heading}\n{notice}"
-            if privacy_body != self.privacy["body"]:
-                previous = self.privacy
-                self.privacy = {**previous, "version": secrets.token_hex(12),
-                                "date": finance.local_date(data.now()).date().isoformat(), "body": privacy_body}
-                data.publish_privacy(conn, self.privacy, "System", previous)
-            original_body = body = data.terms_body(self.terms)
-            for marker, title, notices in (
-                ("card_storage_notice_v1", "Schutz deiner Ausweiskennung und Daten", (CARD_NOTICE, STORAGE_NOTICE)),
-                ("admin_login_notice_v1", "Schutz der Verwaltungszugänge", (ADMIN_LOGIN_NOTICE,)),
-                ("booking_retention_notice_v2", "Aufbewahrung von Buchungen", (BOOKING_RETENTION_NOTICE,)),
-                ("loyalty_terms_notice_v1", "Sammelkarte", (LOYALTY_NOTICE,)),
-                ("terminal_storage_notice_v1", "Datenspeicherung auf den Terminals", (TERMINAL_STORAGE_NOTICE,)),
-                ("kiosk_timeout_notice_v1", "Automatische Abmeldung am Terminal", (KIOSK_TIMEOUT_NOTICE,)),
-                ("kiosk_pairing_notice_v1", "Zuordnung der Terminals", (KIOSK_PAIRING_NOTICE,)),
-                ("terminal_wifi_notice_v1", "Netzzugang der Terminals", (TERMINAL_WIFI_NOTICE,)),
-                ("reader_and_runtime_notice_v1", "Karten und technischer Betrieb",
-                 ("KoSTbar speichert zusätzlich zum Prüfwert den vom Leser gemeldeten Kartentyp, sofern er bestimmbar ist. "
-                  "Das Kassen-Team kann hinterlegen, ob ein Dienstausweis, ein NFC-Schlüsselanhänger oder ein anderer Träger verwendet wird.",
-                  ("HTTPS endet bei diesem NAS am DSM Reverse Proxy. Caddy leitet die Anfragen intern an das Backend weiter."
-                   if self.deployment == "synology" else "Caddy stellt HTTPS mit seiner lokalen Zertifizierungsstelle bereit."),)),
-            ):
-                added = conn.execute("INSERT INTO settings (key,value) VALUES (%s,'1') ON CONFLICT DO NOTHING",
-                                     (marker,)).rowcount
-                if added and marker == "reader_and_runtime_notice_v1":
-                    body = body.replace(
-                        "Vom Dienstausweis wird nur die technisch lesbare Kartenkennung verarbeitet.",
-                        "Zur Anmeldung verarbeitet KoSTbar die technisch lesbare Kartenkennung.",
-                    )
-                missing = [notice for notice in notices if notice not in body]
-                if added and missing:
-                    body += f"\n\n## {title}\n" + "\n\n".join(missing)
-            if body != original_body:
-                self.terms = data.publish_terms(conn, body, "System", self.terms)
+            self.terms, self.privacy = load_documents(
+                conn, self.terms, self.deployment, session_idle=SESSION_IDLE, receipt_seconds=RECEIPT_SECONDS,
+                cash_receipt_seconds=CASH_RECEIPT_SECONDS,
+            )
             self.retired_terminals = {}
             for row in conn.execute("SELECT id,label,retired FROM terminals ORDER BY id"):
                 terminal_id = row["id"]
@@ -496,7 +278,7 @@ class App:
 
     def sweep_terminal(self, terminal):
         clock = monotonic()
-        if terminal.kiosk and terminal.kiosk["stage"] != "idle" and terminal.kiosk["until"] <= clock:
+        if terminal.kiosk and terminal.kiosk["stage"] != Stage.IDLE and terminal.kiosk["until"] <= clock:
             self.clear_kiosk(terminal)
         if terminal.capture:
             with self.admin_state_lock:
@@ -523,7 +305,7 @@ class App:
         column, value = ("p.card", card) if card is not None else ("p.id", person)
         version, privacy_version = policies or self.policy_documents()
         return db.execute(
-            f"""SELECT p.id,p.first,p.card,p.card_type,p.active,m.pin_hash,
+            f"""SELECT p.id,p.first,p.card,p.card_type,p.active,m.pin_hash,COALESCE(m.temporary,FALSE) AS pin_temporary,
                 EXISTS(SELECT 1 FROM policy_acceptances a WHERE a.person=p.id
                        AND a.terms_version=%s AND a.privacy_version=%s) AS accepted
                 FROM people p LEFT JOIN manual_credentials m ON m.person=p.id WHERE {column}=%s""",
@@ -535,10 +317,36 @@ class App:
             return False
         if session["manual_pin_hash"]:
             return row["pin_hash"] == session["manual_pin_hash"]
-        return row["card"] == session["card"]
+        return session["card"] is not None and row["card"] == session["card"]
 
     def advance_kiosk(self, session, account):
         session["stage"] = kiosk_state.account_stage(account)
+
+    def link_kiosk_card(self, terminal, card, card_type):
+        session = terminal.kiosk
+        try:
+            with data.connect(self.db) as db:
+                data.lock_booking_account(db, session["user"])
+                account = self.account(db, person=session["user"])
+                if not self.valid_account(account, session):
+                    self.clear_kiosk(terminal, "Bitte melde dich erneut an.")
+                    return
+                if kiosk_state.account_stage(account) != Stage.CARD_SETUP:
+                    self.advance_kiosk(session, account)
+                    return
+                if (data.retired_card_active(db, card)
+                        or db.execute("SELECT 1 FROM people WHERE card=%s", (card,)).fetchone()):
+                    session["notice"] = "Diese Karte ist bereits zugeordnet oder gesperrt. Verwende eine andere Karte."
+                    return
+                db.execute("UPDATE people SET card=%s,card_type=%s WHERE id=%s", (card, card_type, account["id"]))
+                data.audit(db, "Terminal", f"Karte für Konto #{account['id']} an {terminal.label} zugeordnet.",
+                           None, {"Kartenzuordnung": "Erfasst"}, person=account["id"])
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) != "23505":
+                raise
+            session["notice"] = "Diese Karte ist bereits zugeordnet. Verwende eine andere Karte."
+            return
+        session.update(stage=Stage.PIN_SETUP, notice=None, until=monotonic() + SESSION_IDLE)
 
     def scan(self, terminal, uid, card_type=None):
         card = self.card_digest(uid)
@@ -548,17 +356,24 @@ class App:
                 terminal.capture["card_type"] = card_type
             return
         session = terminal.kiosk
-        if not session or session["stage"] != "idle" or monotonic() - session["seen"] > 3:
+        if not session or monotonic() - session["seen"] > 3:
+            return
+        if session["stage"] == Stage.CARD_SETUP:
+            self.link_kiosk_card(terminal, card, card_type)
+            return
+        if session["stage"] != Stage.IDLE:
             return
         with data.connect(self.db) as db:
             row = self.account(db, card=card)
             retired = data.retired_card_active(db, card)
         if retired or (row and not row["active"]):
             self.clear_kiosk(terminal, "Diese Karte ist gesperrt. Wende dich an das Kassen-Team.")
+        elif row and row["pin_temporary"]:
+            self.clear_kiosk(terminal, "Melde dich ohne Ausweis mit deiner Start-PIN an und schließe die Einrichtung ab.")
         elif not row and not self.registration:
             self.clear_kiosk(terminal, "Diese Karte ist noch nicht freigeschaltet.")
         else:
-            session.update(stage="register", card=card, card_type=card_type, notice=None, user=row["id"] if row else None,
+            session.update(stage=Stage.REGISTER, card=card, card_type=card_type, notice=None, user=row["id"] if row else None,
                            until=monotonic() + SESSION_IDLE, visit=token(), manual_pin_hash=None)
             if row:
                 if card_type and not row["card_type"]:
@@ -609,24 +424,28 @@ class App:
                        notice=None, until=monotonic() + SESSION_IDLE)
         self.advance_kiosk(session, account)
 
-    def state(self, terminal):
+    def state(self, terminal, *, include_catalog=False):
         session = terminal.kiosk
         policies = self.policy_documents()
         profile = None
         booking = None
-        if session["stage"] in ("shop", "consent", "pin-setup"):
+        catalog = None
+        account = None
+        if session["stage"] in (Stage.SHOP, Stage.CONSENT, Stage.CARD_SETUP, Stage.PIN_SETUP):
             with data.connect(self.db) as db:
                 account = self.account(db, person=session["user"], policies=policies)
                 if not self.valid_account(account, session):
                     self.clear_kiosk(terminal, "Dieses Konto ist gesperrt oder der Zugang wurde geändert.")
                 else:
                     self.advance_kiosk(session, account)
-                    if session["stage"] == "shop":
+                    if session["stage"] == Stage.SHOP:
                         profile = {"first": account["first"], "balance": data.balance(db, session["user"]),
                                    "loyalty": data.loyalty_card(db, session["user"])}
                         booking = data.pending_kiosk_booking(db, session["user"])
                         if booking and booking["kind"] == "purchase":
                             booking["bonus"] = data.purchase_bonus(db, booking["entry"])
+                        if include_catalog and not booking:
+                            catalog = data.product_catalog(db, terminal.id)
         remaining = max(0, session["until"] - monotonic())
         result = {"stage": session["stage"], "notice": session["notice"], "visit": session["visit"],
                   "remaining": remaining, "terminal": terminal.label, "version": policies[0],
@@ -636,8 +455,12 @@ class App:
             result["profile"] = profile
         if booking:
             result["booking"] = booking
-        if session["stage"] == "receipt":
+        if catalog is not None:
+            result["catalog"] = catalog
+        if session["stage"] == Stage.RECEIPT:
             result["receipt"] = session["receipt"]
+        if session["stage"] == Stage.PIN_SETUP:
+            result["pin_temporary"] = account["pin_temporary"]
         return result
 
     def require_account(self, db, terminal, *, accepted=True, policies=None):
@@ -646,9 +469,11 @@ class App:
         if not self.valid_account(account, session):
             self.clear_kiosk(terminal)
             raise data.Problem(403, "Dieses Konto ist gesperrt oder der Zugang wurde geändert.")
-        if accepted and not account["accepted"]:
+        if accepted and kiosk_state.account_stage(account) != Stage.SHOP:
             self.advance_kiosk(session, account)
-            raise data.Problem(409, "Bitte bestätige zuerst die aktuellen Nutzungsbedingungen und die Datenschutzerklärung.")
+            message = ("Bitte bestätige zuerst die aktuellen Nutzungsbedingungen und die Datenschutzerklärung."
+                       if not account["accepted"] else "Schließe zuerst die Einrichtung deines Kontos ab.")
+            raise data.Problem(409, message)
         return account
 
     def kiosk_consent(self, terminal, body, registration):
@@ -678,7 +503,7 @@ class App:
                 data.lock_booking_account(db, session["user"])
                 person = self.require_account(db, terminal, accepted=False, policies=policies)
             data.accept_policies(db, person["id"], *policies, terminal.id)
-        session.update(stage="consent", user=person["id"], until=monotonic() + SESSION_IDLE)
+        session.update(stage=Stage.CONSENT, user=person["id"], until=monotonic() + SESSION_IDLE)
         return self.state(terminal), None
 
     def kiosk_payment(self, terminal, path, body):
@@ -688,11 +513,11 @@ class App:
         cents = number(body.get("cents"), 1, 1000000, "Zahlungsbetrag")
         if path == "/api/kiosk/cash" and cents > finance.CASH_MAX_CENTS:
             raise data.Problem(400, "Barzahlungen am Terminal sind bis 100 € pro Vorgang möglich.")
-        if path == "/api/kiosk/cash" and session["stage"] == "receipt" and session["committed"] == "cash:" + key:
+        if path == "/api/kiosk/cash" and session["stage"] == Stage.RECEIPT and session["committed"] == "cash:" + key:
             if session["receipt"]["total"] != cents:
                 raise data.Problem(409, "Die Zahlung wurde bereits mit einem anderen Betrag gebucht.")
             return self.state(terminal), None
-        if session["stage"] != "shop":
+        if session["stage"] != Stage.SHOP:
             raise data.Problem(409, "Melde dich an, um eine Zahlung zu buchen.")
         with data.connect(self.db) as db:
             kind = "paypal" if path == "/api/kiosk/paypal" else "cash"
@@ -710,8 +535,8 @@ class App:
                 return {"reference": ref, "cents": cents}, None
             receipt = finance.cash(db, user, terminal.id, key, cents)
         receipt["request"] = key
-        session.update(stage="receipt", receipt=receipt, committed="cash:" + key,
-                       until=monotonic() + RECEIPT_SECONDS)
+        session.update(stage=Stage.RECEIPT, receipt=receipt, committed="cash:" + key,
+                       until=monotonic() + CASH_RECEIPT_SECONDS)
         return self.state(terminal), None
 
     def kiosk_route(self, terminal, method, path, body, cookies, query=None):
@@ -729,7 +554,7 @@ class App:
         if not session or cookies.get("kk_kiosk") != session["token"]:
             raise data.Problem(401, "Die Terminalsitzung ist abgelaufen.")
         if method == "GET" and path in ("/api/kiosk/payment", "/api/kiosk/paypal.svg"):
-            if session["stage"] != "shop":
+            if session["stage"] != Stage.SHOP:
                 raise data.Problem(403, "Bitte melde dich an.")
             query = query or {}
             with data.connect(self.db, snapshot=True) as db:
@@ -758,12 +583,12 @@ class App:
         if method != "POST":
             raise data.Problem(404, "Seite nicht gefunden.")
         if path == "/api/kiosk/manual-start":
-            if session["stage"] != "idle" or terminal.capture:
+            if session["stage"] != Stage.IDLE or terminal.capture:
                 raise data.Problem(409, "Das Terminal ist gerade belegt.")
-            session.update(stage="manual", visit=token(), until=monotonic() + SESSION_IDLE, notice=None)
+            session.update(stage=Stage.MANUAL, visit=token(), until=monotonic() + SESSION_IDLE, notice=None)
             return self.state(terminal), None
         if path in ("/api/kiosk/manual-search", "/api/kiosk/manual-login"):
-            if (session["stage"] != "manual" or terminal.capture
+            if (session["stage"] != Stage.MANUAL or terminal.capture
                     or not isinstance(body.get("visit"), str) or body["visit"] != session["visit"]):
                 raise data.Problem(409, "Die manuelle Anmeldung ist abgelaufen. Beginne erneut.")
             if path.endswith("search"):
@@ -771,7 +596,7 @@ class App:
                 with data.connect(self.db) as db:
                     return {"people": data.manual_people(db, search) if len(search) >= 2 else []}, None
             self.manual_login(terminal, body)
-            return self.state(terminal), None
+            return self.state(terminal, include_catalog=True), None
         if not isinstance(body.get("visit"), str) or body["visit"] != session["visit"]:
             raise data.Problem(409, "Die Sitzung hat gewechselt. Bitte melde dich erneut an.")
         if path == "/api/kiosk/logout":
@@ -780,7 +605,7 @@ class App:
         if path == "/api/kiosk/activity" and session["stage"] in kiosk_state.ACTIVITY_STAGES:
             session["until"] = monotonic() + SESSION_IDLE
             return {"remaining": SESSION_IDLE}, None
-        if path == "/api/kiosk/booking-seen" and session["stage"] in ("shop", "receipt"):
+        if path == "/api/kiosk/booking-seen" and session["stage"] in (Stage.SHOP, Stage.RECEIPT):
             key = request_id(body.get("request"))
             kind = body.get("kind")
             if kind not in ("purchase", "cash", "paypal"):
@@ -800,17 +625,22 @@ class App:
             pin_hash = self.confirmed_pin_hash(body)
             with data.connect(self.db) as db:
                 data.lock_booking_account(db, session["user"])
-                self.require_account(db, terminal)
-                if not db.execute(
-                    "INSERT INTO manual_credentials (person,pin_hash) VALUES (%s,%s) ON CONFLICT (person) DO NOTHING",
-                    (session["user"], pin_hash),
-                ).rowcount:
-                    raise data.Problem(409, "Eine PIN wurde bereits an einem anderen Terminal vergeben.")
+                account = self.require_account(db, terminal, accepted=False)
+                if kiosk_state.account_stage(account) != Stage.PIN_SETUP:
+                    raise data.Problem(409, "Die PIN kann erst nach Zustimmung und Kartenzuordnung eingerichtet werden.")
+                if account["pin_temporary"] and data.check_password(self.pin_material(body["pin"]), account["pin_hash"]):
+                    raise data.Problem(400, "Wähle eine andere PIN als deine Start-PIN.")
+                db.execute("""INSERT INTO manual_credentials (person,pin_hash) VALUES (%s,%s)
+                              ON CONFLICT(person) DO UPDATE SET pin_hash=excluded.pin_hash,temporary=FALSE""",
+                           (session["user"], pin_hash))
+            if session["manual_pin_hash"] is not None:
+                session["manual_pin_hash"] = pin_hash
+            session["until"] = monotonic() + SESSION_IDLE
             return self.state(terminal), None
         if path in ("/api/kiosk/cash", "/api/kiosk/paypal"):
             return self.kiosk_payment(terminal, path, body)
         if path == "/api/kiosk/history":
-            if session["stage"] != "shop":
+            if session["stage"] != Stage.SHOP:
                 raise data.Problem(403, "Bitte melde dich an.")
             current, _, _ = finance.month_bounds(None)
             month, start, end = finance.month_bounds(body.get("month"))
@@ -828,7 +658,7 @@ class App:
             return {**entries, "month": month, "current": current, "terminals": self.historical_terminal_labels(),
                     "oldest": finance.local_date(oldest).strftime("%Y-%m") if oldest else current}, None
         if path == "/api/kiosk/checkout-quote":
-            if session["stage"] != "shop":
+            if session["stage"] != Stage.SHOP:
                 raise data.Problem(403, "Bitte melde dich an.")
             cart = self.checkout_cart(body)
             with data.connect(self.db, snapshot=True) as db:
@@ -859,8 +689,8 @@ class App:
     def kiosk_checkout(self, terminal, body):
         session = terminal.kiosk
         key = request_id(body.get("request"))
-        receipt_retry = session["stage"] == "receipt" and key == session["committed"]
-        if session["stage"] != "shop" and not receipt_retry:
+        receipt_retry = session["stage"] == Stage.RECEIPT and key == session["committed"]
+        if session["stage"] != Stage.SHOP and not receipt_retry:
             raise data.Problem(409, "Die Einkaufssitzung ist beendet.")
         cart = self.checkout_cart(body)
         discount = body.get("discount")
@@ -881,7 +711,7 @@ class App:
             if receipt.get("stamps_earned") or receipt.get("bonus"):
                 receipt["loyalty"] = data.loyalty_card(db, session["user"])
         receipt["request"] = key
-        session.update(stage="receipt", receipt=receipt, committed=key, receipt_cart=cart,
+        session.update(stage=Stage.RECEIPT, receipt=receipt, committed=key, receipt_cart=cart,
                        until=monotonic() + RECEIPT_SECONDS)
         return self.state(terminal), None
 
@@ -1156,6 +986,9 @@ class App:
             return {}, None
         if path == "/api/admin/terminal-create":
             return self.create_terminal(body, actor), None
+        if path == "/api/admin/person-create":
+            with data.connect(self.db) as db:
+                return admin_operations.create_person(db, body, actor, self.confirmed_pin_hash(body)), None
         if path == "/api/admin/terminal-delete":
             return self.delete_terminal(body, actor), None
         if path == "/api/admin/paypal-settings":
@@ -1209,144 +1042,51 @@ class App:
         invalidate = None
         with data.connect(self.db) as db:
             if path == "/api/admin/product":
-                self.save_product(db, body, actor)
+                admin_operations.save_product(db, body, actor, self.terminal_labels())
+            elif path == "/api/admin/product-order":
+                admin_operations.move_product(db, body, actor)
             elif path == "/api/admin/product-status":
-                product = number(body.get("id"), 1, 2**31 - 1, "Produkt")
-                active = flag(body.get("active"))
-                labels = self.terminal_labels()
-                before = data.product_snapshot(db, product, labels)
-                if not db.execute("UPDATE products SET active=%s WHERE id=%s AND deleted=0", (active, product)).rowcount:
-                    raise data.Problem(404, "Produkt nicht gefunden.")
-                data.audit(db, actor, f"Produkt #{product} gespeichert.", before, data.product_snapshot(db, product, labels))
+                admin_operations.set_product_status(db, body, actor, self.terminal_labels())
             elif path == "/api/admin/delete-product":
-                product = number(body.get("id"), 1, 2**31 - 1, "Produkt")
-                before = data.product_snapshot(db, product, self.terminal_labels())
-                # Keep the product ID for journal items and monthly reports.
-                db.execute("UPDATE products SET deleted=1,active=0 WHERE id=%s", (product,))
-                db.execute("DELETE FROM product_terminals WHERE product=%s", (product,))
-                data.audit(db, actor, f"Produkt #{product} dauerhaft ausgeblendet.", before, None)
+                admin_operations.hide_product(db, body, actor, self.terminal_labels())
             elif path == "/api/admin/reset-pin":
-                person = number(body.get("id"), 1, 2**31 - 1, "Konto")
-                data.lock_booking_account(db, person)
-                removed = db.execute("DELETE FROM manual_credentials WHERE person=%s", (person,)).rowcount
-                db.execute("DELETE FROM manual_attempts WHERE person=%s", (person,))
-                if removed:
-                    data.audit(db, actor, f"PIN für Konto #{person} zurückgesetzt.",
-                               {"Manuelle Anmeldung": "Eingerichtet"}, {"Manuelle Anmeldung": "Neu einzurichten"},
-                               person=person)
-                invalidate = (person, "Die PIN wurde zurückgesetzt.", False)
-            elif path in ("/api/admin/paypal-confirm", "/api/admin/paypal-reject"):
-                payment = number(body.get("id"), 1, 2**53 - 1, "Zahlung")
-                if path.endswith("confirm"):
-                    cents = number(body.get("cents"), 1, 1000000, "Zahlungsbetrag")
-                    transaction = string(body.get("transaction"), 100, "PayPal-Transaktions-ID").upper()
-                    if not re.fullmatch(r"[A-Z0-9-]{5,100}", transaction):
-                        raise data.Problem(400, "Gib die PayPal-Transaktions-ID aus der Zahlung ein.")
-                    finance.paypal_resolve(db, payment, actor, cents=cents, transaction=transaction, key=self.key)
-                else:
-                    finance.paypal_resolve(db, payment, actor, note=string(body.get("note"), 240, "Begründung"),
-                                           key=self.key)
+                invalidate = admin_operations.reset_pin(db, body, actor, self.confirmed_pin_hash)
+            elif path == "/api/admin/paypal-confirm":
+                admin_operations.confirm_paypal(db, body, actor, self.key)
+            elif path == "/api/admin/paypal-reject":
+                admin_operations.reject_paypal(db, body, actor, self.key)
             elif path == "/api/admin/person":
-                person = number(body.get("id"), 1, 2**31 - 1, "Konto")
-                first, last = string(body.get("first"), 60, "Vorname"), string(body.get("last"), 60, "Nachname")
-                active = flag(body.get("active"))
-                data.lock_booking_account(db, person)
-                before = data.person_snapshot(db, person)
-                if active and db.execute("SELECT closed_at FROM people WHERE id=%s", (person,)).fetchone()["closed_at"]:
-                    raise data.Problem(409, "Dieses Konto ist zur Löschung vorgemerkt.")
-                department = string(body["department"], 80, "Referat") if body.get("department") else before["Referat"]
-                if "card_medium" in body:
-                    medium = body["card_medium"]
-                    if not isinstance(medium, str) or (medium and medium not in CARD_MEDIA):
-                        raise data.Problem(400, "Unbekannter Kartenträger.")
-                    db.execute("UPDATE people SET card_medium=%s WHERE id=%s", (medium or None, person))
-                db.execute("UPDATE people SET first=%s,last=%s,department=%s,active=%s WHERE id=%s",
-                           (first, last, department, active, person))
-                data.audit(db, actor, f"Konto #{person} bearbeitet.", before, data.person_snapshot(db, person), person=person)
-                if not active:
-                    invalidate = (person, "Dieses Konto ist gesperrt.", False)
+                invalidate = admin_operations.edit_person(db, body, actor)
             elif path == "/api/admin/close-account":
-                person = number(body.get("id"), 1, 2**31 - 1, "Konto")
-                saved = db.execute("SELECT closed_at FROM people WHERE id=%s FOR NO KEY UPDATE", (person,)).fetchone()
-                if not saved:
-                    raise data.Problem(404, "Konto nicht gefunden.")
-                if not saved["closed_at"]:
-                    db.execute("UPDATE people SET active=0,closed_at=%s WHERE id=%s", (data.now(), person))
-                    db.execute("DELETE FROM manual_credentials WHERE person=%s", (person,))
-                    db.execute("DELETE FROM manual_attempts WHERE person=%s", (person,))
-                    data.audit(db, actor, f"Konto #{person} geschlossen.", person=person)
-                invalidate = (person, "Dieses Konto wurde geschlossen.", True)
+                invalidate = admin_operations.close_account(db, body, actor)
             elif path == "/api/admin/adjust":
-                person = number(body.get("id"), 1, 2**31 - 1, "Konto")
-                kind = body.get("kind")
-                if kind not in ("payment", "correction"):
-                    raise data.Problem(400, "Ungültige Buchungsart.")
-                cents = number(body.get("cents"), 1 if kind == "payment" else -1000000, 1000000, "Betrag")
-                if not cents:
-                    raise data.Problem(400, "Der Betrag muss ungleich null sein.")
-                note = string(body.get("note"), 240, "Begründung")
-                key_id = "admin:" + request_id(body.get("request"))
-                data.lock_booking_account(db, person)
-                existing = db.execute("SELECT id,kind,cents,note,actor FROM journal WHERE person=%s AND request_id=%s",
-                                      (person, key_id)).fetchone()
-                if existing and (existing["kind"], existing["cents"], existing["note"], existing["actor"]) != (kind, cents, note, actor):
-                    raise data.Problem(409, "Diese Vorgangskennung gehört zu einer anderen Verwaltungsbuchung. Prüfe den Kontoverlauf.")
-                if not existing:
-                    old_balance = data.balance(db, person)
-                    at = data.now()
-                    data.entry(db, person, kind, cents, actor, note, request_id=key_id, at=at)
-                    data.audit(db, actor, f"Saldo für Konto #{person} angepasst.",
-                               {"Saldo (Cent)": old_balance},
-                               {"Saldo (Cent)": old_balance + cents, "Buchungsbetrag (Cent)": cents, "Grund": note},
-                               booking_detail=True, person=person, at=at)
+                admin_operations.adjust_balance(db, body, actor)
             elif path == "/api/admin/reverse":
-                target = number(body.get("id"), 1, 2**53 - 1, "Buchung")
-                note = string(body.get("note"), 240, "Begründung")
-                account = db.execute("""SELECT p.id FROM people p JOIN journal j ON j.person=p.id
-                                        WHERE j.id=%s AND j.kind='purchase' FOR NO KEY UPDATE OF p""",
-                                     (target,)).fetchone()
-                if not account:
-                    raise data.Problem(404, "Kauf nicht gefunden.")
-                original = db.execute("SELECT * FROM journal WHERE id=%s AND kind='purchase' AND at>%s FOR UPDATE",
-                                      (target, data.booking_cutoff())).fetchone()
-                if not original:
-                    raise data.Problem(404, "Kauf nicht gefunden.")
-                if db.execute("SELECT id FROM journal WHERE reverses=%s", (target,)).fetchone():
-                    raise data.Problem(409, "Dieser Kauf wurde bereits storniert.")
-                at = data.now()
-                data.entry(db, original["person"], "reversal", -original["cents"], actor, note, reverses=target,
-                           terminal=original["terminal"], at=at, loyalty_delta=-original["loyalty_delta"])
-                redeemed = sum(line["qty"] for line in data.purchase_bonus(db, target))
-                data.update_loyalty(db, original["person"], -original["loyalty_delta"], redeemed_delta=-redeemed)
-                data.add_monthly_sale(db, original["terminal"], at, -original["cents"], target, reversal=True)
-                data.audit(db, actor, f"Kauf #{target} storniert.", {"Status": "Gebucht"},
-                           {"Status": "Storniert", "Gutschrift (Cent)": -original["cents"], "Begründung": note},
-                           booking_detail=True, person=original["person"], at=at)
+                admin_operations.reverse_booking(db, body, actor)
             else:
                 raise data.Problem(404, "Seite nicht gefunden.")
         if invalidate:
-            person, notice, cancel_capture = invalidate
             # Kiosk requests acquire their terminal lock before opening a transaction.
             # Invalidate RAM only after the database transaction has released its locks.
             for terminal in self.terminals.values():
                 with terminal.lock:
-                    if terminal.kiosk and terminal.kiosk["user"] == person:
-                        self.clear_kiosk(terminal, notice)
-                    if cancel_capture and terminal.capture and terminal.capture["person"] == person:
+                    if terminal.kiosk and terminal.kiosk["user"] == invalidate.person:
+                        self.clear_kiosk(terminal, invalidate.notice)
+                    if invalidate.cancel_capture and terminal.capture and terminal.capture["person"] == invalidate.person:
                         terminal.capture = None
         return {}, None
 
     def admin_read(self, path, query, key, session, caddy_version):
         if path == "/api/admin/session":
             return {"name": session["name"], "super_admin": session["super_admin"]}
-        if path in (PREVIEW_PATH, PREVIEW_PATH + "/page"):
+        if path in (PREVIEW_PATH, PREVIEW_PATH + "/page", PREVIEW_PATH + "/screen"):
             terminal = self.terminal(query.get("terminal", [""])[0])
-            if path.endswith("/page"):
+            if path != PREVIEW_PATH:
                 return None
             policies = self.policy_documents()
             return {**self.catalog(terminal), "terminal": terminal.label, "terminals": self.terminal_labels(),
                     "version": policies[0], "privacy_version": policies[1], "registration": self.registration,
-                    "session_idle": SESSION_IDLE, "receipt_seconds": RECEIPT_SECONDS,
+                    "session_idle": SESSION_IDLE, "receipt_seconds": RECEIPT_SECONDS, "cash_receipt_seconds": CASH_RECEIPT_SECONDS,
                     "cash_max": finance.CASH_MAX_CENTS, "paypal": PREVIEW_PAYPAL_LABEL,
                     "loyalty": data.loyalty_card_status(0)}
         if path == PREVIEW_QR_PATH:
@@ -1375,9 +1115,36 @@ class App:
             return self.terms
         if path == "/api/admin/privacy":
             return self.privacy
+        if path == "/api/admin/sites":
+            return {"terminals": self.terminal_labels(), "retired_terminals": self.retired_terminals}
         with data.connect(self.db, snapshot=path in (
-            "/api/admin/journal", "/api/admin/report", "/api/admin/export-balances", "/api/admin/export-account"
+            "/api/admin/journal", "/api/admin/report", "/api/admin/export-balances", "/api/admin/export-account",
+            "/api/admin/people"
         )) as db:
+            if path == "/api/admin/summary":
+                return data.admin_summary(db)
+            if path == "/api/admin/products":
+                return {"products": data.all_products(db), "categories": data.CATEGORIES, "icons": data.ICONS}
+            if path in ("/api/admin/people", "/api/admin/account-options"):
+                search = query.get("search", [""])[0]
+                if len(search) > 240:
+                    raise data.Problem(400, "Der Suchtext darf höchstens 240 Zeichen lang sein.")
+                if "\x00" in search:
+                    raise data.Problem(400, "Ungültiger Suchtext.")
+                words = search.split()
+                page = number(int(query.get("page", ["1"])[0]), 1, 2**31 - 1, "Seite")
+                if path == "/api/admin/account-options":
+                    return data.admin_account_options(db, words, page)
+                sort = query.get("sort", ["last"])[0]
+                direction = query.get("direction", ["ascending"])[0]
+                if sort not in data.ADMIN_PEOPLE_SORTS or direction not in ("ascending", "descending"):
+                    raise data.Problem(400, "Ungültige Sortierung.")
+                with self.policy_lock:
+                    terms, privacy_version = self.terms, self.privacy["version"]
+                result = data.admin_people_page(db, terms["version"], privacy_version, words, sort,
+                                                direction == "descending", page)
+                return {**result, "card_types": CARD_TYPES, "card_media": admin_operations.CARD_MEDIA,
+                        "terms_date": terms.get("date")}
             if path == "/api/admin/paypal-settings":
                 return {"link": self.paypal_link(db)}
             if path == "/api/admin/technical-docs":
@@ -1408,7 +1175,7 @@ class App:
                 with self.policy_lock:
                     terms, privacy_version = self.terms, self.privacy["version"]
                 return {"people": data.people_overview(db, terms["version"], privacy_version),
-                        "products": data.all_products(db), "card_types": CARD_TYPES, "card_media": CARD_MEDIA,
+                        "products": data.all_products(db), "card_types": CARD_TYPES, "card_media": admin_operations.CARD_MEDIA,
                         "categories": data.CATEGORIES, "icons": data.ICONS,
                         "terminals": self.terminal_labels(), "retired_terminals": self.retired_terminals,
                         "terms_version": terms["version"],
@@ -1425,43 +1192,14 @@ class App:
                 site = query.get("terminal", [""])[0]
                 if site and site not in self.historical_terminal_labels():
                     raise data.Problem(400, "Unbekannter Verkaufspunkt.")
-                return data.list_journal(db, person, before, site or None)
+                reversals = query.get("reversals", ["0"])[0]
+                if reversals not in ("0", "1"):
+                    raise data.Problem(400, "Ungültiger Storno-Filter.")
+                return data.list_journal(db, person, before, site or None, include_reversals=reversals == "1")
             if path == "/api/admin/audit":
                 before = number(int(query.get("before", [str(2**53 - 1)])[0]), 1, 2**53 - 1, "Seitengrenze")
                 return data.list_audit(db, before)
         raise data.Problem(404, "Seite nicht gefunden.")
-
-    def save_product(self, db, body, actor):
-        name = string(body.get("name"), 80, "Produktname")
-        category, icon = body.get("category"), body.get("icon")
-        if not isinstance(category, str) or category not in data.CATEGORIES:
-            raise data.Problem(400, "Ungültige Kategorie.")
-        if not isinstance(icon, str) or icon not in data.ICONS:
-            raise data.Problem(400, "Ungültiges Symbol.")
-        cents = number(body.get("cents"), 1, 100000, "Preis")
-        active = flag(body.get("active"))
-        sites = body.get("terminals")
-        if (not isinstance(sites, list) or len(sites) > len(self.terminals)
-                or any(not isinstance(site, str) or site not in self.terminals for site in sites)
-                or len(set(sites)) != len(sites)):
-            raise data.Problem(400, "Ungültige Auswahl der Verkaufspunkte.")
-        values = (category, name, cents, icon, active)
-        before = None
-        labels = self.terminal_labels()
-        if body.get("id") is None:
-            product = db.execute(
-                "INSERT INTO products (category,name,cents,icon,active) VALUES (%s,%s,%s,%s,%s) RETURNING id", values
-            ).fetchone()["id"]
-        else:
-            product = number(body["id"], 1, 2**31 - 1, "Produkt")
-            before = data.product_snapshot(db, product, labels)
-            if not db.execute("UPDATE products SET category=%s,name=%s,cents=%s,icon=%s,active=%s WHERE id=%s",
-                              (*values, product)).rowcount:
-                raise data.Problem(404, "Produkt nicht gefunden.")
-        db.execute("DELETE FROM product_terminals WHERE product=%s", (product,))
-        with db.cursor() as cursor:
-            cursor.executemany("INSERT INTO product_terminals VALUES (%s,%s)", [(product, site) for site in sites])
-        data.audit(db, actor, f"Produkt #{product} gespeichert.", before, data.product_snapshot(db, product, labels))
 
     def terminal(self, key):
         if not isinstance(key, str) or key not in self.terminals:
@@ -1478,7 +1216,7 @@ class App:
         if path == "/api/admin/capture-start":
             if terminal.capture:
                 raise data.Problem(409, "Es läuft bereits ein Kartentausch.")
-            if terminal.kiosk and terminal.kiosk["stage"] != "idle":
+            if terminal.kiosk and terminal.kiosk["stage"] != Stage.IDLE:
                 raise data.Problem(409, "Am Terminal läuft gerade ein Einkauf oder eine Anmeldung.")
             person = number(body.get("id"), 1, 2**31 - 1, "Konto")
             with data.connect(self.db) as db:
@@ -1502,14 +1240,15 @@ class App:
                                     WHERE id=%s AND closed_at IS NULL FOR NO KEY UPDATE""", (capture["person"],)).fetchone()
                 if not old:
                     raise data.Problem(404, "Konto nicht gefunden.")
-                db.execute("""INSERT INTO retired_cards (card,expires_at) VALUES (%s,%s)
-                              ON CONFLICT(card) DO UPDATE SET expires_at=excluded.expires_at""",
-                           (old["card"], datetime.now(timezone.utc) + data.BOOKING_RETENTION))
+                if old["card"]:
+                    db.execute("""INSERT INTO retired_cards (card,expires_at) VALUES (%s,%s)
+                                  ON CONFLICT(card) DO UPDATE SET expires_at=excluded.expires_at""",
+                               (old["card"], datetime.now(timezone.utc) + data.BOOKING_RETENTION))
                 db.execute("UPDATE people SET card=%s,card_type=%s,card_medium=NULL WHERE id=%s",
                            (capture["card"], capture["card_type"], capture["person"]))
                 data.audit(db, actor, f"Karte für Konto #{capture['person']} an {terminal.label} ersetzt.",
                            {"Kartenzuordnung": "Bisherige Karte",
-                            "Kartentyp": CARD_TYPES.get(old["card_type"]), "Kartenträger": CARD_MEDIA.get(old["card_medium"])},
+                            "Kartentyp": CARD_TYPES.get(old["card_type"]), "Kartenträger": admin_operations.CARD_MEDIA.get(old["card_medium"])},
                            {"Kartenzuordnung": "Neue Karte",
                             "Kartentyp": CARD_TYPES.get(capture["card_type"]), "Kartenträger": None}, person=capture["person"])
             terminal.capture = None
@@ -1518,7 +1257,7 @@ class App:
 
     def catalog(self, terminal):
         with data.connect(self.db) as db:
-            return {"products": data.available_products(db, terminal.id), "categories": data.CATEGORIES}
+            return data.product_catalog(db, terminal.id)
 
     def route(self, terminal, method, path, query, body, cookies, caddy_version=None):
         if path.startswith("/api/admin/"):
@@ -1573,7 +1312,7 @@ class App:
             if "uid" in body and connected:
                 card_type = body.get("card_type")
                 self.scan(terminal, body["uid"], card_type if isinstance(card_type, str) and card_type in CARD_TYPES else None)
-            if body.get("issue") and terminal.kiosk and terminal.kiosk["stage"] == "idle" and not terminal.capture:
+            if body.get("issue") and terminal.kiosk and terminal.kiosk["stage"] == Stage.IDLE and not terminal.capture:
                 terminal.kiosk["notice"] = string(body["issue"], 120, "Leserhinweis")
         return {}, None
 
@@ -1610,6 +1349,7 @@ def main():
     sub.add_parser("serve").add_argument("--port", type=int, default=8765)
     sub.add_parser("migrate", help="Datenbankschema transaktional aktualisieren.")
     sub.add_parser("schema-status", help="Angewendete Datenbankmigrationen anzeigen.")
+    sub.add_parser("export-balances", help="Tagesaktuelle Saldenliste als XLSX auf die Standardausgabe schreiben.")
     for command in ("set-super-admin", "set-admin", "remove-admin"):
         sub.add_parser(command).add_argument("name")
     args = parser.parse_args()
@@ -1622,6 +1362,11 @@ def main():
     elif args.command == "migrate":
         data.initialize(db_source, cfg.get("terminals", {}), terms_document(cfg))
         print(f"Datenbankschema bereit: Version {schema_migrations.LATEST_VERSION}.")
+    elif args.command == "export-balances":
+        with data.connect(db_source, snapshot=True) as db:
+            stamp = finance.local_date(datetime.now(timezone.utc))
+            export = finance.balances_export(db, stamp)
+        sys.stdout.buffer.write(export.content)
     elif args.command == "schema-status":
         with data.connect(db_source) as db:
             rows = schema_migrations.schema_status(db)

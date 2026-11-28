@@ -1,12 +1,13 @@
 import {dateTime, esc} from './shared.js';
+import {table as renderTable} from './ui-table.js';
 
 const purpose = {
   chromium: 'Kiosk-Browser', python3: 'Laufzeit des Leserdiensts', 'python3-pyscard': 'PC/SC-Anbindung in Python',
   pcscd: 'PC/SC-Systemdienst', libccid: 'Treiber für USB-Kartenleser', 'pcsc-tools': 'Leserdiagnose',
-  lightdm: 'Automatische Desktop-Anmeldung', labwc: 'Wayland-Desktop und Kioskstart', curl: 'HTTPS-Verbindungsprüfung',
+  lightdm: 'Automatische Anmeldung in der KoSTbar-Sitzung', labwc: 'Eigene Wayland-Kiosksitzung', curl: 'HTTPS-Verbindungsprüfung',
   'wlr-randr': 'Displaydrehung beim Kioskstart',
   usbguard: 'USB-Gerätefreigabe am Terminal',
-  'network-manager': 'WLAN-Systemprofil und EAP-TLS-Anmeldung',
+  'network-manager': 'WLAN-Systemprofil und PEAP/MSCHAPv2-Anmeldung',
   unzip: 'Entpacken des Installationspakets', 'libnss3-tools': 'Zertifikatsimport in Chromium', 'util-linux': 'Prozesssperre beim Kioskstart',
 };
 
@@ -17,8 +18,7 @@ const areas = {
 };
 
 function table(headers, rows) {
-  return `<div class="table-wrap"><table><thead><tr>${headers.map(h => `<th scope="col">${h}</th>`).join('')}</tr></thead>
-    <tbody>${rows.map(row => `<tr>${row.map(cell => `<td>${cell}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+  return renderTable(headers, rows.map(row => `<tr>${row.map(cell => `<td>${cell}</td>`).join('')}</tr>`).join(''));
 }
 
 const box = (title, detail) => `<div><strong>${title}</strong><small>${detail}</small></div>`;
@@ -28,10 +28,10 @@ function architecture(synology) {
   const edge = synology ? 'DSM Reverse Proxy → Caddy' : 'Caddy mit interner CA';
   return `<section id="tech-arch"><h3>Architektur</h3>
     <h4>WLAN-Zugang der Terminals</h4>
-    <p>Für die Ersteinrichtung und Paketupdates nutzen die Pis ein vorläufiges PSK-WLAN. Im Produktivbetrieb verbindet NetworkManager jedes Terminal beim Start über ein systemweites WPA-Enterprise-Profil mit dem internen WLAN.</p>
-    <div class="tech-flow tech-flow-wifi" role="group" aria-label="Die Pis melden sich per EAP-TLS am WLAN-Access-Point an, der die Authentifizierung an RADIUS weiterleitet">
-      ${box('Raspberry Pis', 'Je ein Gerätezertifikat')}${arrow('802.1X / EAP-TLS')}
-      ${box('WLAN-Access-Point', 'WPA-Enterprise')}${arrow('RADIUS')}
+    <p>Für die Ersteinrichtung und Paketupdates nutzen die Pis ein vorläufiges PSK-WLAN. Im Produktivbetrieb verbindet NetworkManager jedes Terminal beim Start über ein systemweites WPA2-Enterprise-Profil mit dem separaten Terminal-VLAN.</p>
+    <div class="tech-flow tech-flow-wifi" role="group" aria-label="Die Pis melden sich per PEAP und MSCHAPv2 am WLAN-Access-Point an, der die Authentifizierung an RADIUS weiterleitet">
+      ${box('Raspberry Pis', 'Je ein Gerätekonto mit Passwort')}${arrow('PEAP / MSCHAPv2')}
+      ${box('WLAN-Access-Point', 'WPA2-Enterprise')}${arrow('RADIUS')}
       ${box('RADIUS-Dienst', 'Prüft die Geräteanmeldung')}
     </div>
     <p>Der Pi prüft die CA und den erwarteten Namen im RADIUS-Serverzertifikat. Das aktive WLAN-Profil und den Anmeldeerfolg prüfst du auf dem Pi und am RADIUS-Dienst.</p>
@@ -42,11 +42,12 @@ function architecture(synology) {
       ${box('KoSTbar-Backend', 'Waitress · Python')}${arrow('SQL / Psycopg')}
       ${box('PostgreSQL', 'Konten, Sortiment, Buchungen')}
     </div>
-    <p>Chromium öffnet <code>/</code>. Die Verwaltung liegt unter <code>/admin</code> und nutzt denselben HTTPS-Einstieg. ${synology ?
+    <p>Chromium öffnet <code>/</code> mit dem unprivilegierten Kioskkonto. Der PC/SC-Leserdienst hat ein eigenes Dienstkonto. Die Verwaltung unter <code>/admin</code> nutzt vom Wartungsrechner denselben HTTPS-Einstieg. ${synology ?
       'DSM terminiert TLS. Caddy nimmt intern Anfragen vom DSM Reverse Proxy an und reicht sie an das Backend weiter.' :
       'Caddy stellt das HTTPS-Zertifikat über seine interne CA aus und leitet intern an das Backend weiter.'}
       App und Datenbank haben keine eigenen veröffentlichten Host-Ports.</p>
     <p>Das Backend läuft als einzelner Waitress-Prozess mit acht Threads. Admin-Sitzungen, Kiosksitzungen und ausstehende Kopplungen liegen im Prozessspeicher. Kiosk-Anfragen sind pro Terminal synchronisiert. Buchungen verwenden Kontosperren in PostgreSQL. Abgeschlossene Kopplungen und Geschäftsdaten bleiben in PostgreSQL erhalten.</p>
+    <p>Die HTTP-Schicht prüft Anfragen. Eigene Backend-Module übernehmen Schreiboperationen der Verwaltung und das Laden und Aktualisieren der veröffentlichten Dokumentfassungen. Nach einer Kontosperre, Kontoschließung oder einem PIN-Reset beendet die Anwendung die betroffene Kiosksitzung erst nach erfolgreichem Datenbank-Commit.</p>
   </section>`;
 }
 
@@ -105,7 +106,17 @@ function apiReference(operations) {
       ${table(['Methode und Pfad', 'Zugriff', 'Zweck', 'Eingaben'], operations.filter(row => scopes.includes(row[2])).map(([method, path, scope, use, fields]) =>
         [`<span class="pill ${method === 'POST' ? 'good' : ''}">${esc(method)}</span> <code>${esc(path)}</code>`, esc(scope), esc(use), `<code>${esc(fields)}</code>`]))}
     </details>`).join('')}
-    <p><strong>Statuscodes</strong> 400 ungültige Eingabe, 401 fehlende oder abgelaufene Sitzung, 403 fehlende Berechtigung oder unzulässige Origin, 404 unbekannte Ressource, 405 falsche Methode, 409 Konflikt, 429 Anmeldeversuche begrenzt, 503 Dienst vorübergehend nicht verfügbar.</p>
+    <h4>Statuscodes</h4>
+    <dl class="tech-status-codes">
+      <div><dt><code>400</code></dt><dd>Ungültige Eingabe</dd></div>
+      <div><dt><code>401</code></dt><dd>Fehlende oder abgelaufene Sitzung</dd></div>
+      <div><dt><code>403</code></dt><dd>Fehlende Berechtigung oder unzulässige Origin</dd></div>
+      <div><dt><code>404</code></dt><dd>Unbekannte Ressource</dd></div>
+      <div><dt><code>405</code></dt><dd>Falsche Methode</dd></div>
+      <div><dt><code>409</code></dt><dd>Konflikt</dd></div>
+      <div><dt><code>429</code></dt><dd>Anmeldeversuche begrenzt</dd></div>
+      <div><dt><code>503</code></dt><dd>Dienst vorübergehend nicht verfügbar</dd></div>
+    </dl>
   </section>`;
 }
 

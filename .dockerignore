@@ -8,6 +8,9 @@
 !requirements.txt
 !server.py
 !web.py
+!admin_operations.py
+!policy_documents.py
+!validation.py
 !configure.py
 !store.py
 !schema_migrations.py
@@ -34,6 +37,9 @@
 !pi/card_types.py
 !pi/versions.py
 !pi/install.sh
+!pi/kiosk_boot.py
+!pi/kiosk-rc.xml
+!pi/chromium-policy.json
 !static
 !static/**
 !licenses

@@ -10,6 +10,8 @@ Bei gleicher Adresse kannst du die vorhandene DSM-Reverse-Proxy-Regel, die Zerti
 
 ## 1. Konfiguration erzeugen
 
+Bei einer laufenden Installation den [Update-Ablauf mit Datensicherung und Rückweg](../docs/UPDATE-v40.1.md) verwenden. Die folgenden Schritte richten eine neue Instanz ein.
+
 ```bash
 cd /volume1/docker/kostbar
 sudo docker compose version
@@ -57,7 +59,7 @@ sudo docker compose -p kostbar up -d &&
 sudo docker compose -p kostbar ps -a
 ```
 
-Falls nur `docker-compose` verfügbar ist, dieses Kommando durchgängig verwenden. Beim ersten Start legt Compose die fehlenden Projekt-Volumes an. Bei einer vorhandenen Datenbank müssen die Zugangsdaten zur bestehenden Instanz passen.
+Bei einer aktuellen eigenständigen Compose-Installation kannst du `docker-compose` durchgängig verwenden. Prüfe die Version und führe die Konfigurationsprüfung aus. Beim ersten Start legt Compose die fehlenden Projekt-Volumes an. Bei einer vorhandenen Datenbank müssen die Zugangsdaten zur bestehenden Instanz passen.
 
 Wenn `db` und `app` gesund sind (`healthy`) und `proxy` läuft, prüfe Schema und HTTPS. Verwende bei einem abweichenden Hostnamen die in Schritt 1 konfigurierte Adresse.
 
@@ -66,7 +68,7 @@ sudo docker compose -p kostbar exec -T app python server.py schema-status &&
 curl -fsS --max-time 10 https://kostbar.example.org/healthz
 ```
 
-Erwartet werden Schema-Versionen **1 bis 6** mit `v35_baseline` als erster Version sowie `{"ok": true}`. Nach dem Healthcheck auch die Admin-Anmeldung separat prüfen. Die App läuft als UID/GID `10001:10001` und PostgreSQL nutzt ein eigenes persistentes Volume.
+Erwartet werden Schema-Versionen **1 bis 8** mit `v35_baseline` als erster Version sowie `{"ok": true}`. Nach dem Healthcheck auch die Admin-Anmeldung separat prüfen. Die App läuft als UID/GID `10001:10001` und PostgreSQL nutzt ein eigenes persistentes Volume.
 
 ### DSM-Firewall für die Docker-Netze prüfen
 
@@ -134,7 +136,7 @@ Ein **403** bei passender DSM-Regel deutet auf den Proxy-Schlüssel hin. Ein **5
 sudo docker compose -p kostbar exec app python server.py set-super-admin kassenadmin
 ```
 
-Das Kennwort wird verdeckt abgefragt. Danach `https://kostbar.example.org/admin` öffnen. Die Paketinstallation im PSK-WLAN und die Umstellung auf EAP-TLS nach der [Terminal-Anleitung](../docs/TERMINALS.md) durchführen. Den gemeinsamen Ordner `pi/` aus dem Hauptverzeichnis und das passende Geräteprofil übertragen. Das bei der Installation erzeugte Profil für A liegt in `Synology/config/terminal-a.json`. In **Verkauf → Verkaufspunkte** kannst du weitere Standorte anlegen und das jeweilige Profil herunterladen. Aus dem produktiven WLAN müssen der DNS-Name und der DSM-Reverse-Proxy auf TCP **443** erreichbar sein.
+Das Kennwort wird verdeckt abgefragt. Danach `https://kostbar.example.org/admin` öffnen. Die Paketinstallation im PSK-WLAN und die Umstellung auf WPA2-Enterprise mit PEAP/MSCHAPv2 nach der [Terminal-Anleitung](../docs/TERMINALS.md) durchführen. Den gemeinsamen Ordner `pi/` aus dem Hauptverzeichnis und das passende Geräteprofil übertragen. Das bei der Installation erzeugte Profil für A liegt in `Synology/config/terminal-a.json`. In **Verkauf → Verkaufspunkte** kannst du weitere Standorte anlegen und das jeweilige Profil herunterladen. Aus dem produktiven WLAN müssen der DNS-Name und der DSM-Reverse-Proxy auf TCP **443** erreichbar sein.
 
 Bei einem öffentlich vertrauenswürdigen DSM-Zertifikat nutzen die Pi-Profile den System-Vertrauensspeicher (`ca_file: null`). HTTPS endet am DSM Reverse Proxy. Bei eigener CA schon bei der Erstkonfiguration `--reader-ca` setzen und die verifizierte öffentliche CA-Datei als zweites Installer-Argument übergeben. In einer bestehenden Konfiguration kannst du `reader_ca_file` in `config/server.json` auf `/etc/kaffeekasse-terminal/nas-root.crt` setzen. Danach im Synology-Unterordner `sudo docker compose -p kostbar up -d --no-deps --force-recreate app` mit dem tatsächlich verwendeten Projektnamen ausführen und das Profil neu aus der Verwaltung laden. Auf dem Admin-PC muss die CA ebenfalls vertrauenswürdig sein.
 
@@ -153,3 +155,5 @@ sudo -u kaffeekasse -- curl -fsS --max-time 10 \
 ```
 
 Den Test mit dem Dienstkonto ausführen; das Terminal-Verzeichnis bleibt geschützt. Abschließend [Betrieb und Abnahme](../docs/BETRIEB.md) durchführen.
+
+Den täglichen lokalen XLSX-Saldenexport und die 90-Tage-Bereinigung beschreibt [der Update-Leitfaden](../docs/UPDATE-40.1.0.md#4-täglichen-saldenexport-einrichten).

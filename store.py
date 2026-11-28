@@ -8,8 +8,14 @@ import re
 import secrets
 from zoneinfo import ZoneInfo
 
+import schema_migrations
+
 CATEGORIES = {
-    "cold": "Kaltgetränke", "hot": "Heißgetränke", "snack": "Snacks", "sweet": "Süßigkeiten",
+    "cold": "Kaltgetränke", "hot": "Heißgetränke", "snack": "Snacks",
+    "sweet": "Süßes", "chocolate": "Schokoladiges",
+}
+PRODUCT_ORDER_GROUPS = {
+    "drink": ("cold", "hot"), "snack": ("snack",), "sweet": ("sweet",), "chocolate": ("chocolate",),
 }
 LOYALTY_STAMPS = 10
 BOOKING_RETENTION = timedelta(days=90)
@@ -19,6 +25,12 @@ ICONS = {
     "energy": "Dose", "coffee": "Kaffee", "cappuccino": "Cappuccino", "milk": "Milchkaffee",
     "salami": "Snack", "noodles": "Nudeln", "pasta": "Pasta",
     "bar": "Riegel", "wafer": "Waffel", "candy": "Bonbons", "cookie": "Keks",
+    "cola": "Cola", "limo": "Limo", "chips": "Chips", "tuc-cracker": "TUC-Cracker",
+    "peanuts": "Nic Nacs / Erdnüsse",
+    "trail-mix": "Studentenfutter / Nussmix", "mr-tom": "Mr. Tom Riegel", "hanuta": "Hanuta",
+    "knoppers-bar": "Knoppers Riegel", "chocolate-bar": "Schokoriegel", "chocolate-tablet": "Schokoladentafel",
+    "twix": "Twix", "mentos": "Mentos", "maoam": "Maoam", "ballisto": "Ballisto", "oreo": "Oreo",
+    "double-biscuit": "Doppelkeks / Prinzenrolle", "snickers": "Snickers", "mars": "Mars",
 }
 CATALOG = (
     ("cold", "Mineralwasser", 50, "water"),
@@ -31,19 +43,17 @@ CATALOG = (
     ("snack", "Bifi", 100, "salami"),
     ("snack", "Asianudeln", 100, "noodles"),
     ("snack", "Pasta Pot", 100, "pasta"),
-    ("sweet", "Kinderriegel", 50, "bar"),
-    ("sweet", "Kinder Country", 50, "wafer"),
-    ("sweet", "Balisto", 50, "bar"),
-    ("sweet", "Duplo", 50, "wafer"),
-    ("sweet", "Maoam", 50, "candy"),
-    ("sweet", "Mentos", 50, "candy"),
-    ("sweet", "Knoppers", 50, "wafer"),
-    ("sweet", "Mars", 50, "bar"),
-    ("sweet", "Snickers", 50, "bar"),
-    ("sweet", "Oreo", 50, "cookie"),
+    ("chocolate", "Kinderriegel", 50, "bar"),
+    ("chocolate", "Kinder Country", 50, "wafer"),
+    ("chocolate", "Balisto", 50, "ballisto"),
+    ("chocolate", "Duplo", 50, "wafer"),
+    ("sweet", "Maoam", 50, "maoam"),
+    ("sweet", "Mentos", 50, "mentos"),
+    ("chocolate", "Knoppers", 50, "wafer"),
+    ("chocolate", "Mars", 50, "mars"),
+    ("chocolate", "Snickers", 50, "snickers"),
+    ("chocolate", "Oreo", 50, "oreo"),
 )
-from schema_migrations import SCHEMA
-import schema_migrations
 
 
 class Problem(Exception):
@@ -139,6 +149,7 @@ def initialize(source, terminals, terms):
         if db.execute("INSERT INTO settings VALUES ('catalog_seeded', '1') ON CONFLICT DO NOTHING").rowcount:
             with db.cursor() as cursor:
                 cursor.executemany("INSERT INTO products (category,name,cents,icon) VALUES (%s,%s,%s,%s)", CATALOG)
+            db.execute("UPDATE products SET sort_position=id WHERE sort_position=0")
             db.execute("INSERT INTO product_terminals SELECT p.id,t.id FROM products p CROSS JOIN terminals t WHERE NOT t.retired")
 
 
@@ -163,8 +174,9 @@ def expire_booking_details(db, clock, key):
     db.execute("SELECT pg_advisory_xact_lock(739310483)")
     cutoff = booking_cutoff(clock)
     audit_cutoff = (clock - AUDIT_RETENTION).isoformat(timespec="seconds")
-    # A stornable purchase and its items must remain together while it is locked for reversal.
-    db.execute("SELECT id FROM journal WHERE at<=%s AND kind='purchase' ORDER BY id FOR UPDATE", (cutoff,))
+    # Take original-booking locks before folding or deleting their data.
+    db.execute("SELECT id FROM journal WHERE at<=%s AND kind IN ('purchase','payment','correction') ORDER BY id FOR UPDATE",
+               (cutoff,))
     db.execute("""INSERT INTO carried_balances (person,cents)
                   SELECT person,SUM(cents) FROM journal WHERE at<=%s
                   GROUP BY person HAVING SUM(cents)<>0
@@ -228,8 +240,12 @@ def available_products(db, terminal):
     return [dict(row) for row in db.execute(
         """SELECT p.id,p.category,p.name,p.cents,p.icon,p.active FROM products p
            JOIN product_terminals pt ON p.id=pt.product
-           WHERE pt.terminal=%s AND p.active=1 AND p.deleted=0 ORDER BY p.id""", (terminal,)
+           WHERE pt.terminal=%s AND p.active=1 AND p.deleted=0 ORDER BY p.sort_position,p.id""", (terminal,)
     )]
+
+
+def product_catalog(db, terminal):
+    return {"products": available_products(db, terminal), "categories": CATEGORIES}
 
 
 def all_products(db):
@@ -237,7 +253,7 @@ def all_products(db):
     for row in db.execute("SELECT product,terminal FROM product_terminals ORDER BY terminal"):
         assignments.setdefault(row["product"], []).append(row["terminal"])
     return [{**dict(row), "terminals": assignments.get(row["id"], [])}
-            for row in db.execute("SELECT id,category,name,cents,icon,active FROM products WHERE deleted=0 ORDER BY id")]
+            for row in db.execute("SELECT id,category,name,cents,icon,active FROM products WHERE deleted=0 ORDER BY sort_position,id")]
 
 
 def entry(db, person, kind, cents, actor=None, note=None, request_id=None, reverses=None, terminal=None, *, kiosk_pending=False, at=None, loyalty_delta=0):
@@ -471,16 +487,16 @@ def _items_for_page(db, page):
     return items
 
 
-def list_journal(db, person, before, terminal=None, *, cutoff=None):
+def list_journal(db, person, before, terminal=None, *, cutoff=None, include_reversals=True):
     cutoff = cutoff if cutoff is not None else booking_cutoff()
     rows = db.execute(
-        """SELECT j.*, p.first, p.last, p.department, r.id AS reversed_by, purchase.id AS retained_reverses
+        """SELECT j.*, p.first, p.last, p.department, r.id AS reversed_by, original.id AS retained_reverses, original.kind AS reversed_kind
            FROM journal j JOIN people p ON p.id=j.person LEFT JOIN journal r ON r.reverses=j.id
-           LEFT JOIN journal purchase ON purchase.id=j.reverses AND purchase.at>%s
+           LEFT JOIN journal original ON original.id=j.reverses AND original.at>%s
            WHERE j.id<%s AND j.at>%s AND (CAST(%s AS BIGINT) IS NULL OR j.person=%s)
-             AND (CAST(%s AS TEXT) IS NULL OR j.terminal=%s)
+             AND (CAST(%s AS TEXT) IS NULL OR j.terminal=%s) AND (%s OR j.kind <> 'reversal')
            ORDER BY j.id DESC LIMIT 51""",
-        (cutoff, before, cutoff, person, person, terminal, terminal),
+        (cutoff, before, cutoff, person, person, terminal, terminal, include_reversals),
     ).fetchall()
     page = [dict(row) for row in rows[:50]]
     for row in page:
@@ -494,6 +510,86 @@ def list_journal(db, person, before, terminal=None, *, cutoff=None):
         item["items"] = items.get(row["reverses"] or row["id"], [])
         entries.append(item)
     return {"entries": entries, "next": entries[-1]["id"] if len(rows) > 50 else None}
+
+
+ADMIN_PEOPLE_PAGE_SIZE = 50
+ADMIN_PEOPLE_SORTS = ("last", "first", "department", "balance")
+_PERSON_BALANCE = "COALESCE(c.cents,0) + COALESCE((SELECT SUM(j.cents) FROM journal j WHERE j.person=p.id),0)"
+_PERSON_SEARCH = """NOT EXISTS (
+    SELECT FROM unnest(%s::text[]) AS search(word)
+    WHERE strpos(lower(concat_ws(' ',p.first,p.last,p.department) COLLATE pg_catalog."de-x-icu"),
+                 lower(search.word COLLATE pg_catalog."de-x-icu"))=0
+)"""
+
+
+def _natural_order(column):
+    # Normalize case and accents, and pad digit groups so that R 2 sorts before R 10.
+    return rf"""COALESCE((
+        SELECT string_agg(CASE WHEN segment[1] IS NULL THEN segment[2] ELSE lpad(segment[1],80,'0') END,
+                          '' ORDER BY position)
+        FROM regexp_matches(regexp_replace(normalize(lower(p.{column} COLLATE pg_catalog."de-x-icu"), NFD),
+                                           U&'[\0300-\036F]', '', 'g') COLLATE "C",
+                            '([0-9]+)|([^0-9]+)', 'g') WITH ORDINALITY AS parts(segment, position)
+    ), '') COLLATE pg_catalog."de-x-icu" """
+
+
+def admin_summary(db):
+    return dict(db.execute(
+        """SELECT COALESCE(SUM(GREATEST(-balances.balance,0)),0)::bigint AS outstanding,
+                  COALESCE(SUM(GREATEST(balances.balance,0)),0)::bigint AS credit,
+                  COUNT(*) FILTER (WHERE balances.active<>0) AS active
+           FROM (SELECT p.active, COALESCE(c.cents,0) + COALESCE(j.cents,0) AS balance
+                 FROM people p LEFT JOIN carried_balances c ON c.person=p.id
+                 LEFT JOIN (SELECT person, SUM(cents) AS cents FROM journal GROUP BY person) j ON j.person=p.id) balances"""
+    ).fetchone())
+
+
+def admin_people_page(db, version, privacy_version, words, sort, descending, page):
+    if sort not in ADMIN_PEOPLE_SORTS:
+        raise ValueError("Invalid account sort.")
+    primary = _PERSON_BALANCE if sort == "balance" else _natural_order(sort)
+    direction = "DESC" if descending else "ASC"
+    tie_breakers = [_natural_order(key) for key in ("last", "first") if key != sort]
+    order = ", ".join([f"{primary} {direction}", *tie_breakers, "p.id"])
+    balances_join = "LEFT JOIN carried_balances c ON c.person=p.id" if sort == "balance" else ""
+    size = ADMIN_PEOPLE_PAGE_SIZE
+    rows = db.execute(
+        f"""SELECT p.id FROM people p {balances_join} WHERE {_PERSON_SEARCH}
+            ORDER BY {order} LIMIT %s OFFSET %s""",
+        (words, size + 1, (page - 1) * size),
+    ).fetchall()
+    ids = [row["id"] for row in rows[:size]]
+    people = []
+    if ids:
+        for row in db.execute(
+            f"""SELECT p.id,p.first,p.last,p.department,p.active,p.created,p.card_type,p.card_medium,p.closed_at,
+                       p.card IS NOT NULL AS has_card,
+                       EXISTS(SELECT 1 FROM manual_credentials m WHERE m.person=p.id) AS manual_enabled,
+                       {_PERSON_BALANCE} AS balance, COALESCE(l.progress,0) AS loyalty_progress,
+                       COALESCE(l.redeemed,0) AS loyalty_redeemed,
+                       EXISTS(SELECT 1 FROM policy_acceptances a WHERE a.person=p.id AND a.terms_version=%s
+                              AND a.privacy_version=%s) AS terms_current
+                FROM unnest(%s::bigint[]) WITH ORDINALITY AS page(id, position)
+                JOIN people p ON p.id=page.id LEFT JOIN carried_balances c ON c.person=p.id
+                LEFT JOIN loyalty_cards l ON l.person=p.id ORDER BY page.position""",
+            (version, privacy_version, ids),
+        ):
+            person = dict(row)
+            loyalty = loyalty_card_status(person.pop("loyalty_progress"))
+            loyalty["redeemed"] = person.pop("loyalty_redeemed")
+            person.update(balance=int(person["balance"]), loyalty=loyalty)
+            people.append(person)
+    return {"people": people, "page": page, "has_next": len(rows) > size}
+
+
+def admin_account_options(db, words, page):
+    size = ADMIN_PEOPLE_PAGE_SIZE
+    rows = db.execute(
+        f"""SELECT p.id,p.first,p.last,p.department FROM people p WHERE {_PERSON_SEARCH}
+            ORDER BY {_natural_order("last")}, {_natural_order("first")}, p.id LIMIT %s OFFSET %s""",
+        (words, size + 1, (page - 1) * size),
+    ).fetchall()
+    return {"people": [dict(row) for row in rows[:size]], "page": page, "has_next": len(rows) > size}
 
 
 def people_overview(db, version, privacy_version=None):
@@ -611,8 +707,8 @@ def personal_history(db, person, start, end, before, *, cutoff=None):
         paging = " AND (j.at<%s OR (j.at=%s AND j.id<%s))"
         values.extend((cursor["at"], cursor["at"], before))
     rows = db.execute(
-        """SELECT j.id,j.at,j.kind,j.cents,j.terminal,purchase.id AS reverses,j.request_id FROM journal j
-           LEFT JOIN journal purchase ON purchase.id=j.reverses AND purchase.at>%s
+        """SELECT j.id,j.at,j.kind,j.cents,j.terminal,original.id AS reverses,original.kind AS reversed_kind,j.request_id FROM journal j
+           LEFT JOIN journal original ON original.id=j.reverses AND original.at>%s
            WHERE j.person=%s AND j.at>=%s AND j.at<%s AND j.at>%s""" + paging +
         " ORDER BY j.at DESC,j.id DESC LIMIT 51", values
     ).fetchall()

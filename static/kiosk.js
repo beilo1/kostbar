@@ -2,10 +2,10 @@ import {createKioskDialog} from './kiosk-actions.js';
 import {animateReceiptCard, loyaltyCardMarkup} from './loyalty-card.js';
 import {keyboardMarkup, pinField} from './kiosk-keyboard.js';
 import {acceptsState, canExtendVisit, sessionViewChanged} from './kiosk-session.js';
-import {createTerminalPreview, PREVIEW_PAGE} from './terminal-preview.js';
+import {createTerminalPreview, PREVIEW_SCREEN} from './terminal-preview.js';
 import { icon, terminalArt } from './art.js';
 import {adjustCart, shopMarkup, showBasket, showCatalog} from './shop-view.js';
-import { api, esc, euro, idempotencyKey, kioskPath, notify } from './shared.js';
+import { api, esc, euro, idempotencyKey, notify } from './shared.js';
 import { renderPrivacy, renderTerms } from './terms.js';
 
 const screen = document.getElementById('screen');
@@ -17,14 +17,14 @@ const termsContent = document.getElementById('terms-dialog-content');
 const timeoutDialog = document.getElementById('timeout-dialog');
 const timeoutCountdown = document.getElementById('timeout-countdown');
 const INACTIVITY_WARNING_SECONDS = 5;
-const preview = location.pathname === PREVIEW_PAGE ? createTerminalPreview() : null;
+const preview = location.pathname === PREVIEW_SCREEN ? createTerminalPreview() : null;
 const kioskApi = preview?.request ?? api;
 const instance = !preview && /^#setup=([a-f0-9]{64})$/.exec(location.hash)?.[1];
 if (instance) history.replaceState(null, '', location.pathname + location.search);
 let state = null;
 let deadline = 0;
 let catalog = {products: [], categories: {}};
-let category = 'cold';
+let category = 'drink';
 let cart = new Map();
 let requestKey;
 let pending = false;
@@ -36,7 +36,6 @@ let expiredVisit;
 let resuming = false;
 const seenBookings = new Map();
 const userDialog = createKioskDialog({
-  path: kioskPath,
   request: kioskApi,
   paypalQr: preview?.paypalQr,
   preview: !!preview,
@@ -70,9 +69,16 @@ function renderIdle() {
       <div class="form-actions"><button class="button outline" data-manual>Ohne Ausweis anmelden</button></div>
     </section>
     <section class="tap-panel" aria-label="Anmeldung mit Dienstausweis">
-      <div class="tap-tag">${icon('card', 19)}<span>KARTENANMELDUNG</span></div>
+      <div class="tap-tag">
+        <span class="reader-mark"><img src="/static/nfc-logo.svg" width="28" height="28" alt=""></span>
+        <span>NFC-Kartenanmeldung</span>
+      </div>
       <div class="terminal-art">${terminalArt()}</div>
-      <div class="tap-copy"><h2>Ausweis anhalten</h2><p>Halte deinen Dienstausweis kurz an den Kartenleser.</p></div>
+      <div class="tap-instructions">
+        <div class="tap-copy"><h2>Ausweis anhalten</h2>
+          <p>Halte deinen Dienstausweis an den Kartenleser rechts neben dem Bildschirm.</p></div>
+        <span class="reader-arrow" aria-hidden="true">${icon('arrow', 38)}</span>
+      </div>
     </section>
   </div>`;
 }
@@ -85,14 +91,14 @@ function updateIdle() {
 }
 
 function stageTop() {
-  top.innerHTML = `<button class="button outline compact" data-logout>${icon('exit', 19)} <span>Abmelden</span></button>`;
+  top.innerHTML = `<button class="button outline compact sign-out" data-logout>${icon('exit', 19)} <span>Abmelden</span></button>`;
 }
 
 function consentFields() {
   return `<div class="consent-box">
     <label class="check-field"><input name="accepted" type="checkbox" required>
-      <span>Ich akzeptiere die <a href="${kioskPath('/terms')}" data-terms-link>Nutzungsbedingungen</a>
-        und habe die <a href="${kioskPath('/privacy')}" data-privacy-link>Datenschutzerklärung</a> zur Kenntnis genommen.</span></label></div>`;
+      <span>Ich akzeptiere die <a href="/terms" data-terms-link>Nutzungsbedingungen</a>
+        und habe die <a href="/privacy" data-privacy-link>Datenschutzerklärung</a> zur Kenntnis genommen.</span></label></div>`;
 }
 
 function pinFields() {
@@ -131,8 +137,8 @@ function renderPinSetup() {
   stageTop();
   screen.innerHTML = `<section class="center-card registration registration-entry">
     <div class="round-icon">${icon('key', 27)}</div>
-    <p class="eyebrow">ZUGANG OHNE AUSWEIS</p><h1>Vergib deine PIN.</h1>
-    <p class="muted">Wähle vier Ziffern und gib dieselbe PIN zur Bestätigung erneut ein.</p>
+    <p class="eyebrow">ZUGANG OHNE AUSWEIS</p><h1>${state.pin_temporary ? 'Ändere deine Start-PIN.' : 'Vergib deine PIN.'}</h1>
+    <p class="muted">${state.pin_temporary ? 'Wähle eine andere vierstellige PIN und bestätige sie.' : 'Wähle vier Ziffern und gib dieselbe PIN zur Bestätigung erneut ein.'}</p>
     <form id="pin-setup-form">
       <div class="registration-fields">
         ${pinFields()}
@@ -154,10 +160,20 @@ function renderConsent() {
     <p class="eyebrow">VOR DEM EINKAUF</p><h1>Nutzung und Datenschutz</h1>
     <p class="muted">Bitte akzeptiere die Nutzungsbedingungen und lies die Datenschutzerklärung, um dein Konto weiter zu nutzen.</p>
     <form id="consent-form">${consentFields()}
-      <div class="form-actions"><button class="button primary" type="submit">Zum Sortiment ${icon('arrow', 19)}</button></div>
+      <div class="form-actions"><button class="button primary" type="submit">Weiter ${icon('arrow', 19)}</button></div>
       <p id="register-error" class="form-error" role="alert"></p>
     </form></section>`;
   screen.querySelector('[name=accepted]').focus({preventScroll: true});
+}
+
+function renderCardSetup() {
+  stageTop();
+  screen.innerHTML = `<section class="center-card registration">
+    <div class="round-icon">${icon('card', 27)}</div>
+    <h1>Halte deinen Ausweis an.</h1>
+    <p>Die Karte wird deinem Konto zugeordnet. Danach vergibst du deine neue PIN.</p>
+    <p class="form-error" id="card-setup-notice" role="status"></p>
+  </section>`;
 }
 
 function showTerms(privacy = false) {
@@ -172,13 +188,11 @@ function showTerms(privacy = false) {
 }
 
 termsLink.addEventListener('click', event => {
-  if (!state || state.stage === 'idle') return;
   event.preventDefault();
   showTerms();
 });
 
 privacyLink.addEventListener('click', event => {
-  if (!state || state.stage === 'idle') return;
   event.preventDefault();
   showTerms(true);
 });
@@ -274,7 +288,7 @@ async function confirmSeen(visit, kind, request) {
   const confirmation = {visit, kind, sending: true};
   seenBookings.set(request, confirmation);
   try {
-    await kioskApi(kioskPath('/api/kiosk/booking-seen'), {visit, kind, request});
+    await kioskApi('/api/kiosk/booking-seen', {visit, kind, request});
     confirmation.done = true;
   } catch (error) {
     if (error.status && error.status < 500) seenBookings.delete(request);
@@ -289,7 +303,7 @@ async function book(method, body, onSuccess) {
   revision++;
   renderBasket();
   try {
-    const result = await kioskApi(kioskPath('/api/kiosk/' + method), body);
+    const result = await kioskApi('/api/kiosk/' + method, body);
     uncertainBooking = undefined;
     if (state?.visit === body.visit && onSuccess(result)) {
       confirmSeen(body.visit, method === 'checkout' ? 'purchase' : method, body.request);
@@ -313,13 +327,13 @@ function applyState(next) {
   state = next;
   preview?.updateControls(next);
   document.getElementById('site-name').textContent = next.terminal;
-  termsLink.href = kioskPath('/terms');
-  privacyLink.href = kioskPath('/privacy');
+  termsLink.href = '/terms';
+  privacyLink.href = '/privacy';
   deadline = performance.now() + next.remaining * 1000;
   if (newVisit || next.stage === 'idle') {
     cart = new Map();
     requestKey = undefined;
-    category = 'cold';
+    category = 'drink';
   }
   if (newVisit) seenBookings.clear();
   if (next.booking || next.stage !== 'shop' || uncertainBooking?.body.visit !== next.visit) uncertainBooking = undefined;
@@ -327,6 +341,8 @@ function applyState(next) {
     if (timeoutDialog.open) timeoutDialog.close();
     userDialog.close();
     if (termsDialog.open) termsDialog.close();
+    const projectDialog = document.getElementById('project-dialog');
+    if (projectDialog?.open) projectDialog.close();
     if (next.stage === 'idle') renderIdle();
     if (next.stage === 'manual') {
       renderIdle();
@@ -334,6 +350,7 @@ function applyState(next) {
     }
     if (next.stage === 'register') renderRegistration();
     if (next.stage === 'consent') renderConsent();
+    if (next.stage === 'card-setup') renderCardSetup();
     if (next.stage === 'pin-setup') renderPinSetup();
     if (next.stage === 'shop') {
       if (next.booking) {
@@ -341,8 +358,9 @@ function applyState(next) {
         requestKey = undefined;
         renderRecoveredBooking();
       } else {
+        if (next.catalog) catalog = next.catalog;
         renderShop();
-        updateCatalog().catch(error => notify(error.message));
+        if (!next.catalog) updateCatalog().catch(error => notify(error.message));
       }
     }
     if (next.stage === 'receipt') renderReceipt();
@@ -353,6 +371,10 @@ function applyState(next) {
     toastNotice = next.notice;
   }
   if (next.stage === 'shop' && !next.booking) updateProfile();
+  if (next.stage === 'card-setup') {
+    document.getElementById('card-setup-notice').textContent = next.notice ||
+      (next.reader ? '' : 'Der Kartenleser ist gerade nicht verbunden.');
+  }
   updateTimers();
 }
 
@@ -371,12 +393,12 @@ function updateTimers() {
     const visit = state.visit;
     expiredVisit = visit;
     applyState({...state, stage: 'idle', visit: null, remaining: 0, notice: null});
-    kioskApi(kioskPath('/api/kiosk/logout'), {visit}).catch(() => {});
+    kioskApi('/api/kiosk/logout', {visit}).catch(() => {});
   }
 }
 
 async function updateCatalog() {
-  catalog = await kioskApi(kioskPath('/api/catalog'));
+  catalog = await kioskApi('/api/catalog');
   renderCatalog();
 }
 
@@ -385,7 +407,7 @@ async function poll() {
   let delay = 550;
   try {
     if (!pending) {
-      const next = await kioskApi(kioskPath('/api/kiosk/state'));
+      const next = await kioskApi('/api/kiosk/state');
       if (stamp === revision) {
         const request = next.booking?.request || next.receipt?.request;
         const seen = seenBookings.get(request);
@@ -474,7 +496,7 @@ async function action(path, body, handleError = error => notify(error.message)) 
   revision++;
   renderBasket();
   try {
-    const result = await kioskApi(kioskPath('/api/kiosk/' + path), {visit, ...body});
+    const result = await kioskApi('/api/kiosk/' + path, {visit, ...body});
     if (state?.visit === visit) applyState(result);
   } catch (error) {
     await handleError(error);
@@ -494,7 +516,7 @@ function activity() {
     activityTimer = null;
     if (!canExtendVisit(state, visit)) return;
     lastActivity = performance.now();
-    kioskApi(kioskPath('/api/kiosk/activity'), {visit}).then(response => {
+    kioskApi('/api/kiosk/activity', {visit}).then(response => {
       if (canExtendVisit(state, visit)) deadline = performance.now() + response.remaining * 1000;
     }).catch(() => {});
   }, wait);
@@ -563,7 +585,7 @@ timeoutDialog.querySelector('[data-resume]').addEventListener('click', async () 
   resuming = true;
   const stamp = ++revision;
   try {
-    const response = await kioskApi(kioskPath('/api/kiosk/activity'), {visit});
+    const response = await kioskApi('/api/kiosk/activity', {visit});
     if (state?.visit === visit && revision === stamp) {
       deadline = performance.now() + response.remaining * 1000;
       updateTimers();
@@ -576,6 +598,11 @@ timeoutDialog.querySelector('[data-resume]').addEventListener('click', async () 
   }
 });
 document.addEventListener('click', event => {
+  const close = event.target.closest('[data-close-dialog]');
+  if (close) {
+    close.closest('dialog').close();
+    return;
+  }
   if (event.target.closest('[data-privacy-link]')) {
     event.preventDefault();
     showTerms(true);
