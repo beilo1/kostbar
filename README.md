@@ -2,7 +2,7 @@
 
 KoSTbar ist eine selbst gehostete Selbstbedienungskasse für den Pausenshop. Am Touchterminal melden sich Nutzer mit NFC-Karte oder PIN an, wählen Produkte und buchen den Einkauf auf ihr Kassenkonto. Das Kassen-Team verwaltet Sortiment, Zahlungen und Auswertungen im Browser.
 
-![KoSTbar-Terminal mit Begrüßung „Hallo, Max“, Getränkesortiment mit Cola- und Limo-Symbolen sowie Sammelkarte und Warenkorb](docs/images/frontend.png)
+![KoSTbar-Terminal mit Begrüßung „Hallo, Max“, Getränkesortiment mit durchgehend gepunkteten Produktkacheln sowie Sammelkarte und Warenkorb](docs/images/sortiment-terminal.png)
 
 ## Funktionen
 
@@ -18,19 +18,19 @@ KoSTbar ist eine selbst gehostete Selbstbedienungskasse für den Pausenshop. Am 
 
 ### Sammelkarte am Terminal
 
-![Geöffnete digitale Sammelkarte von Max mit sieben von zehn Stempeln](docs/images/sammelkarte.png)
+![Geöffnete digitale Sammelkarte von Max mit sieben von zehn Stempeln](docs/images/sammelkarte-terminal.png)
 
 ### Verwaltung
 
 #### Kassenbuch
 
-![Kassenbuch mit Käufen, Barzahlungen und einer verknüpften Stornobuchung für fiktive Konten](docs/images/backend.png)
+![Kassenbuch mit rot hinterlegtem Abmelden-Button, Stornieren-Aktionen für Barzahlungen und verknüpfter Gegenbuchung](docs/images/kassenbuch.png)
 
 #### Benutzerverwaltung
 
 ![Benutzerverwaltung für Max Berger, Nora Winter und Theo Sommer mit Salden, Sammelkarten und Kontoaktionen](docs/images/benutzerverwaltung.png)
 
-Die Screenshots zeigen KoSTbar 40.1.0-rc.3 mit fiktiven Beispieldaten. Die [Bedienungsanleitung](docs/BETRIEB.md#nutzungsbedingungen-und-abnahme) beschreibt die Benutzerliste, den Storno-Filter und den Dialog **Projekt und Lizenz**.
+Die Screenshots zeigen KoSTbar 40.1.0 mit fiktiven Beispieldaten. Die [Bedienungsanleitung](docs/BETRIEB.md#nutzungsbedingungen-und-abnahme) beschreibt die Benutzerliste, den Storno-Filter und den Dialog **Projekt und Lizenz**.
 
 ## Hardware
 
