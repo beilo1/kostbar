@@ -7,6 +7,7 @@ import vm from 'node:vm';
 import {acceptsState, canExtendVisit, sessionViewChanged} from '../static/kiosk-session.js';
 import {keyboardMarkup, pinField} from '../static/kiosk-keyboard.js';
 import {loyaltyCardMarkup} from '../static/loyalty-card.js';
+import {renderPrintDocument} from '../static/print-export.js';
 import {shopMarkup, showCatalog, terminalCategory} from '../static/shop-view.js';
 import {esc} from '../static/shared.js';
 import {mountProjectFooter, projectNotice, PROJECT_URL} from '../static/site-chrome.js';
@@ -17,6 +18,23 @@ const kiosk = fs.readFileSync(path.join(root, 'static/kiosk.js'), 'utf8');
 const actions = fs.readFileSync(path.join(root, 'static/kiosk-actions.js'), 'utf8');
 const admin = fs.readFileSync(path.join(root, 'static/admin.js'), 'utf8');
 const technical = fs.readFileSync(path.join(root, 'static/technical-docs.js'), 'utf8');
+
+test('price export groups products like the kiosk without reordering or dropping long names', () => {
+  const template = fs.readFileSync(path.join(root, 'static/print-document.html'), 'utf8');
+  const {filename, html} = renderPrintDocument(template, {kind: 'prices', terminal: 'Küche A & B', date: '2026-11-29', products: [
+    {category: 'chocolate', name: 'Hanuta', cents: 70},
+    {category: 'hot', name: 'Kaffee', cents: 60},
+    {category: 'snack', name: 'Chips', cents: 100},
+    {category: 'cold', name: '<Limo>', cents: 120},
+  ]});
+  assert.equal(filename, 'KoSTbar-Preisliste-A4.html');
+  assert.match(html, /<h1\s*>Preisliste<\/h1>/);
+  assert.match(html, /Küche A &amp; B.*Stand 29\.11\.2026/);
+  assert.match(html, /&lt;Limo&gt;<\/span><strong>1,20\s€<\/strong>/);
+  assert.deepEqual([...html.matchAll(/<li><span>(.*?)<\/span><strong>/g)].map(match => match[1]),
+    ['Kaffee', '&lt;Limo&gt;', 'Chips', 'Hanuta']);
+  assert.doesNotMatch(html.match(/<main\b[\s\S]*?<\/main>/)[0], /data-category="sweet"|Für direkte Barzahlung|contenteditable=/);
+});
 function section(source, start, end) {
   const first = source.indexOf(start);
   const last = source.indexOf(end, first + start.length);

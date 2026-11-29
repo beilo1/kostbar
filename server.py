@@ -1079,6 +1079,9 @@ class App:
     def admin_read(self, path, query, key, session, caddy_version):
         if path == "/api/admin/session":
             return {"name": session["name"], "super_admin": session["super_admin"]}
+        if path == "/api/admin/price-list":
+            terminal = self.terminal(query.get("terminal", [""])[0])
+            return {"products": self.catalog(terminal)["products"], "terminal": terminal.label}
         if path in (PREVIEW_PATH, PREVIEW_PATH + "/page", PREVIEW_PATH + "/screen"):
             terminal = self.terminal(query.get("terminal", [""])[0])
             if path != PREVIEW_PATH:

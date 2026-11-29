@@ -271,6 +271,21 @@ class HttpBoundaryTests(unittest.TestCase):
     def test_sensitive_responses_are_not_cached(self):
         self.assertEqual(self.request("/api/admin/overview")["headers"]["Cache-Control"], "no-store")
 
+    def test_regular_admin_can_export_catalog_of_the_selected_site(self):
+        path = "/api/admin/price-list"
+        self.assertEqual(self.request(path)["status"], 401)
+        terminal = self.app.new_terminal("b", "Pausenküche")
+        self.app.terminals["b"] = terminal
+        self.app.admins["session"] = {"name": "test", "password": "hash", "super_admin": False,
+                                      "until": float("inf"), "max": float("inf")}
+        products = [{"id": 2, "category": "cold", "name": "Limo", "cents": 100}]
+        with patch("store.connect") as connect, patch.object(self.app, "catalog", return_value={"products": products}) as catalog:
+            db = connect.return_value.__enter__.return_value
+            db.execute.return_value.fetchone.return_value = {"password": "hash", "super_admin": False}
+            response = self.request(path, REQUEST_URI=path + "?terminal=b", HTTP_COOKIE="kk_admin=session")
+            self.assertEqual(response["body"], {"terminal": "Pausenküche", "products": products})
+            catalog.assert_called_once_with(terminal)
+
     def test_preview_frame_policy_only_applies_to_authorized_preview_documents(self):
         root = "/api/admin/terminal-preview"
         denied = self.request(root + "/screen")

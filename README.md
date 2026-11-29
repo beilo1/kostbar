@@ -10,6 +10,7 @@ KoSTbar ist eine selbst gehostete Selbstbedienungskasse für den Pausenshop. Am 
 - Barzahlung auf Vertrauensbasis und optionale PayPal-Zahlung mit manueller Bestätigung
 - Digitale Sammelkarte für Heißgetränke mit einem Gratisgetränk nach zehn Stempeln
 - Mehrere Verkaufspunkte mit eigenem Sortiment und einer Terminal-Vorschau zum Simulieren von Einkäufen
+- DIN-A4-Preisliste pro Verkaufspunkt mit Standdatum, Terminal-Sortierung und automatischer Anpassung an eine Druckseite ([Anleitung zum Export](docs/BETRIEB.md#aushänge-exportieren-und-drucken))
 - Verwaltung mit getrennten Admin-Rollen, manueller Benutzeranlage, Journal, Monatsauswertungen und Exporten
 
 ### Terminal vor der Anmeldung

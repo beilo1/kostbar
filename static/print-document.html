@@ -233,6 +233,47 @@ ul,ol{padding-left:14pt}
 .project-qr{width:63pt;height:auto;max-width:100%}
 [data-editable]:hover,[data-editable]:focus{outline:1px dashed #7a9b86;outline-offset:3px}
 [data-editable]{cursor:text}
+.price-tools,.print-notice,.print-site{display:none}
+.price-list .policy-tools,.price-list #save{display:none}
+.price-list .price-tools,.price-list .print-site{display:block}
+.price-list .sheet{
+  --heading-size:40pt;--heading-pad:7.2mm;--gap:5mm;--card-pad:5mm;
+  --label-size:17pt;--row-size:11pt;--row-pad:2mm;
+  width:180mm;min-height:0;padding:0;line-height:1.3;
+}
+.price-list .brandline{min-height:0;align-items:flex-start;margin-bottom:6mm}
+.price-list .logo{width:45mm;height:auto;max-width:45%}
+.price-list .brandline>div{text-align:right;min-width:0;overflow-wrap:anywhere}
+.price-list .date{margin:1mm 0 0}
+.price-list h1{
+  margin:0 0 var(--gap);padding:var(--heading-pad) 7mm;border:1px solid #dce6d4;border-radius:4mm;
+  font:var(--heading-size)/1 Fraunces,Georgia,serif;letter-spacing:-.035em;
+  background:linear-gradient(90deg,#edf2e0 43%,#edf2e000 100%),
+    radial-gradient(circle,#809a6e66 .28mm,transparent .36mm) right 1.2mm center/3.2mm 3.2mm #edf2e0;
+}
+.price-list .document-text{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--gap);column-count:auto}
+.price-card{--card:#f2f5eb;--mark:#dce8d2;break-inside:avoid;background:var(--card);border:1px solid #dce0d6;border-radius:4mm;padding:var(--card-pad)}
+.price-card[data-category="snack"]{--card:#f6f2e5;--mark:#ede3c4}
+.price-card[data-category="sweet"]{--card:#f7efec;--mark:#eddbd3}
+.price-card[data-category="chocolate"]{--card:#f2eee6;--mark:#e6dbca}
+.price-list .price-card h2{display:flex;align-items:center;gap:2.5mm;margin:0 0 1.5mm;font:var(--label-size)/1.15 Fraunces,Georgia,serif}
+.price-card h2 span{display:grid;place-items:center;flex:none;width:7mm;height:7mm;border-radius:2mm;background:var(--mark)}
+.price-card ul{display:grid;margin:0;padding:0;list-style:none}
+.price-card li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:2mm;
+  padding:var(--row-pad) 0;font-size:var(--row-size);line-height:1.25;border-bottom:1px solid #d4d8cb}
+.price-card li:last-child{border-bottom-color:transparent}
+.price-card li span{font-weight:600;overflow-wrap:anywhere}
+.price-card li strong{font-variant-numeric:tabular-nums;white-space:nowrap}
+.price-list:not([data-density="wide"]) .price-card:last-child:nth-child(odd),
+.price-list[data-density="wide"] .price-card[data-wide]{grid-column:1/-1}
+.price-list:not([data-density="wide"]) .price-card:last-child:nth-child(odd) ul,
+.price-list[data-density="wide"] .price-card[data-wide] ul{
+  grid-template-columns:repeat(2,minmax(0,1fr));column-gap:5mm}
+.price-list[data-density="compact"] .sheet{--heading-size:34pt;--heading-pad:5mm;--gap:3.7mm;--card-pad:3.6mm;--label-size:15pt;--row-size:10.5pt;--row-pad:1.45mm}
+.price-list:is([data-density="dense"],[data-density="wide"]) .sheet{
+  --heading-size:31pt;--heading-pad:3.5mm;--gap:3mm;--card-pad:2.6mm;--label-size:13pt;--row-size:9.5pt;--row-pad:.61mm;
+}
+.price-list:is([data-density="dense"],[data-density="wide"]) .price-card h2 span{width:5.5mm;height:5.5mm}
 @media screen and (max-width:830px){
   .sheet{width:calc(100% - 20px);min-height:0;padding:26px}
   .document-text{column-count:1}
@@ -246,24 +287,28 @@ ul,ol{padding-left:14pt}
   .toolbar,noscript{display:none!important}
   .sheet{width:auto;min-height:0;margin:0;padding:0;box-shadow:none;print-color-adjust:exact;-webkit-print-color-adjust:exact}
   [data-editable]{outline:none!important}
+  .price-list:not([data-price-fit="yes"]) .sheet{display:none}
+  .price-list:not([data-price-fit="yes"]) .print-notice{display:block}
 }
 </style>
 </head>
-<body>
+<body class="@@DOCUMENT_CLASS@@">
 <header class="toolbar">
   <div class="toolbar-inner">
-    <span>Text oder Standdatum anklicken und bearbeiten.</span>
+    <span class="policy-tools">Text oder Standdatum anklicken und bearbeiten.</span>
+    <span class="price-tools" id="price-status" role="status">A4-Layout wird geprüft …</span>
     <div class="actions"><button id="save" type="button">HTML speichern</button><button class="primary" id="print" type="button">Drucken</button></div>
   </div>
 </header>
 <noscript>Die Datei lässt sich über das Druckmenü deines Browsers ausdrucken.</noscript>
+<p class="print-notice">Öffne die Preisliste im Browser mit aktiviertem JavaScript und prüfe den Hinweis in der Druckansicht.</p>
 <main class="sheet">
   <header class="brandline">
     @@LOGO@@
-    <p class="date" data-editable contenteditable="plaintext-only">@@DATE@@</p>
+    <div><strong class="print-site">@@SITE@@</strong><p class="date" @@EDITABLE@@>@@DATE@@</p></div>
   </header>
-  <h1 data-editable contenteditable="plaintext-only">@@TITLE@@</h1>
-  <article class="document-text" data-editable contenteditable="plaintext-only">@@CONTENT@@</article>
+  <h1 @@EDITABLE@@>@@TITLE@@</h1>
+  <article class="document-text" @@EDITABLE@@>@@CONTENT@@</article>
   @@FOOTER@@
   @@PROJECT@@
 </main>
@@ -292,9 +337,33 @@ function copyText(node,parent){
 document.querySelectorAll('[data-editable]').forEach(node=>{
   node.addEventListener('drop',event=>event.preventDefault());
 });
-document.getElementById('print').addEventListener('click',async()=>{
+const printButton=document.getElementById('print');
+const priceList=document.body.classList.contains('price-list');
+function fitPriceList(){
+  const sheet=document.querySelector('.sheet');
+  // The A4 printable area is 267.9 mm high. Leave a small allowance for rounding.
+  const maxHeight=266*96/25.4;
+  // Make the sheet measurable when print CSS is already active.
+  document.body.dataset.priceFit='yes';
+  const fits=['regular','compact','dense','wide'].some(density=>{
+    document.body.dataset.density=density;
+    return sheet.getBoundingClientRect().height<=maxHeight;
+  });
+  document.body.dataset.priceFit=fits?'yes':'no';
+  const warning='Das Sortiment passt auch im kompakten Layout nicht auf eine A4-Seite.';
+  document.getElementById('price-status').textContent=fits?'DIN A4 · 1 Seite':warning;
+  document.querySelector('.print-notice').textContent=warning;
+  printButton.disabled=!fits;
+  return fits;
+}
+if(priceList){
+  printButton.disabled=true;
+  document.fonts.ready.then(fitPriceList);
+  window.addEventListener('beforeprint',fitPriceList);
+}
+printButton.addEventListener('click',async()=>{
   await document.fonts.ready;
-  window.print();
+  if(!priceList || fitPriceList())window.print();
 });
 document.getElementById('save').addEventListener('click',()=>{
   const snapshot=document.documentElement.cloneNode(true);

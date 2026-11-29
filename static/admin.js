@@ -1,5 +1,5 @@
 import { formattedTerms, standLabel, termsText } from './terms.js';
-import { downloadPrintDocument, termsPrintDate } from './print-export.js';
+import { downloadPrintDocument, printToday, termsPrintDate } from './print-export.js';
 import { technicalPanel } from './technical-docs.js';
 import { categoryIcons, icon, productArt } from './art.js';
 import { terminalCategories, terminalCategory } from './shop-view.js';
@@ -342,7 +342,9 @@ function productsPanel() {
     ${canReorder ? `<td><div class="product-moves">${productMoveButton(p, products[index - 1], 'up')}
       ${productMoveButton(p, products[index + 1], 'down')}</div></td>` : ''}</tr>`).join('');
   return `<div class="panel-heading"><div><h2>Sortiment</h2><p>Produkte, Kategorien und Preise pflegen.</p></div>
-    <button class="button primary compact" data-new>${icon('plus', 18)} Neues Produkt</button></div>
+    <div class="panel-actions"><button class="button outline compact" data-price-list
+      ${Object.keys(sites.terminals).length ? '' : 'disabled'}>${icon('table', 18)} Preisliste exportieren</button>
+    <button class="button primary compact" data-new>${icon('plus', 18)} Neues Produkt</button></div></div>
     <nav class="admin-tabs product-filters" aria-label="Sortiment nach Kategorie filtern">${filters}</nav>
     ${canReorder ? '<p class="hint product-order-hint">Mit den Pfeilen legst du die Reihenfolge am Terminal fest.</p>' : ''}
     ${table(['Produkt', 'Kategorie', 'Preis', 'Verkaufspunkte', 'Status', 'Aktionen',
@@ -756,6 +758,21 @@ function historicalSites() {
   return {...sites.terminals, ...sites.retired_terminals};
 }
 
+function exportPriceList() {
+  modal('Preisliste exportieren', `<div class="field-pair">
+    <label>Verkaufspunkt<select name="terminal" required>${options(sites.terminals)}</select></label>
+    <label>Standdatum<input name="date" type="date" value="${printToday()}" required></label></div>`,
+  'HTML für Druck exportieren', async fields => {
+    const params = new URLSearchParams({terminal: fields.get('terminal')});
+    const catalog = await api('/api/admin/price-list?' + params);
+    await downloadPrintDocument({kind: 'prices', date: fields.get('date'), ...catalog});
+    editor.close();
+    sessionTimer();
+    notify('Preisliste exportiert.');
+    return false;
+  });
+}
+
 function editProduct(id) {
   const p = productsView.products.find(product => product.id === id);
   const selected = p?.icon || iconDefaults.cold;
@@ -1101,6 +1118,7 @@ document.addEventListener('click', async event => {
     if (d.unpairSite) unpairSite(d.unpairSite);
     if ('changePassword' in d) changePassword();
     if (d.format) formatDraft(d.format);
+    if ('priceList' in d) exportPriceList();
     if ('new' in d) editProduct(null);
     if (d.product) editProduct(Number(d.product));
     if (d.archive) archiveProduct(Number(d.archive));

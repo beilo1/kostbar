@@ -65,7 +65,7 @@ export async function renderPrivacy(node) {
   }
 }
 
-const standalone = document.getElementById('terms-content');
+const standalone = globalThis.document?.getElementById('terms-content');
 if (standalone) renderTerms(standalone);
-const privacyPage = document.getElementById('privacy-content');
+const privacyPage = globalThis.document?.getElementById('privacy-content');
 if (privacyPage) renderPrivacy(privacyPage);

@@ -35,6 +35,7 @@ OPERATIONS = (
     ("GET", "/api/admin/people", "Admin", "Liefert eine sortierte und gefilterte Seite mit Benutzerdaten.", "search?, sort?, direction?, page?"),
     ("GET", "/api/admin/account-options", "Admin", "Sucht seitenweise nach Konten für die Kassenbuchauswahl.", "search?, page?"),
     ("GET", "/api/admin/products", "Admin", "Liest Sortiment, Kategorien und Symbole für die Produktverwaltung.", "—"),
+    ("GET", "/api/admin/price-list", "Admin", "Liest aktuelle Produkte für den Preislistenaushang eines Verkaufspunkts.", "terminal"),
     ("GET", "/api/admin/sites", "Admin", "Liest aktuelle und historische Verkaufspunkte.", "—"),
     ("GET", "/api/admin/terminal-preview/page", "Super-Admin", "Öffnet die Terminal-Vorschau als HTML-Seite.", "terminal"),
     ("GET", "/api/admin/terminal-preview/screen", "Super-Admin", "Lädt die Kiosk-Oberfläche im Bildschirm der Terminal-Vorschau.", "terminal"),
