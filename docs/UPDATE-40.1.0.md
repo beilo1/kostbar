@@ -4,7 +4,7 @@ Diese Anleitung gilt für den Wechsel von RC2 oder RC3 auf 40.1.0. Nach dem Star
 
 ## 1. Quellcode beziehen
 
-Lade den [Quellcode von `main`](https://github.com/beilo1/kostbar/tree/main) über **Code → Download ZIP** herunter. Prüfe, dass das Dockerfile den Versionswert `40.1.0` enthält.
+Lade den [Quellcode von 40.1.0](https://github.com/beilo1/kostbar/archive/95c5a52503e5fe7fbf0a7442c2a90048b112e8e5.zip) herunter. Prüfe, dass das Dockerfile den Versionswert `40.1.0` enthält. Für den anschließenden Wechsel auf 41.0.0 gilt dessen [Update-Leitfaden](UPDATE-41.0.0.md).
 
 ## 2. App-Image bauen und laufende Instanz sichern
 

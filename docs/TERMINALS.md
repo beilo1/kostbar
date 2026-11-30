@@ -30,9 +30,9 @@ Stelle die Terminals einzeln um und verwende Ethernet oder die lokale Konsole vo
 | Produktive SSID | In UniFi bzw. auf dem WLAN-Controller WPA2-Enterprise und das RADIUS-Profil auswählen. Die SSID dem separaten Terminal-VLAN zuordnen. Falls RADIUS die VLAN-ID liefert, muss die Zuordnung zum vorgesehenen VLAN passen. |
 | RADIUS-Konto | Pro Terminal einen eigenen technischen Benutzernamen und ein eigenes Passwort hinterlegen. |
 | RADIUS-CA und Servername | Die vertrauenswürdige RADIUS-CA und den erwarteten exakten Namen aus der Netzwerkadministration beziehen. Den DNS-Namen aus dem SAN einsetzen. Wenn das Zertifikat keinen DNS-SAN enthält, prüft NetworkManager den Common Name (CN). Beim getesteten integrierten UniFi-RADIUS lautet der CN `UbiOS RADIUS Server Certificate`. |
-| Terminal-VLAN | DHCP, internes DNS, HTTPS zum NAS und den vorgesehenen SSH-Wartungsweg prüfen. |
+| Terminal-VLAN | DHCP, internes DNS, HTTPS zum NAS, eine erreichbare Zeitquelle per NTP und den vorgesehenen SSH-Wartungsweg prüfen. |
 
-Die RADIUS-CA dient der WLAN-Anmeldung in NetworkManager. Für KoSTbar-HTTPS verwendest du das NAS-Geräteprofil und je nach Deployment die NAS-CA aus Schritt 3.
+Die RADIUS-CA dient der WLAN-Anmeldung in NetworkManager. Für KoSTbar-HTTPS verwendest du das NAS-Geräteprofil und je nach Deployment die NAS-CA aus Schritt 3. Für Netze ohne Internetzugang beschreibt der [Offline-Leitfaden](OFFLINE-BETRIEB.md) die lokale Zeitsynchronisierung und den Schwarzbild-Fehler nach dem Start.
 
 ```bash
 systemctl is-active NetworkManager

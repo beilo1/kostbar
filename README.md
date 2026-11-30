@@ -10,7 +10,8 @@ KoSTbar ist eine selbst gehostete Selbstbedienungskasse für den Pausenshop. Am 
 - Barzahlung auf Vertrauensbasis und optionale PayPal-Zahlung mit manueller Bestätigung
 - Digitale Sammelkarte für Heißgetränke mit einem Gratisgetränk nach zehn Stempeln
 - Mehrere Verkaufspunkte mit eigenem Sortiment und einer Terminal-Vorschau zum Simulieren von Einkäufen
-- DIN-A4-Preisliste pro Verkaufspunkt mit Standdatum, Terminal-Sortierung und automatischer Anpassung an eine Druckseite ([Anleitung zum Export](docs/BETRIEB.md#aushänge-exportieren-und-drucken))
+- DIN-A4-Preisliste pro Verkaufspunkt mit Standdatum, Terminal-Sortierung, weißem Vorschaurand und Zahlungshinweis in der Fußzeile. Das Layout passt sich an eine Druckseite an. [Anleitung zum Export](docs/BETRIEB.md#aushänge-exportieren-und-drucken)
+- Optionaler täglicher XLSX-Saldenexport mit 90-Tage-Rotation auf dem NAS. [Zeitplan einrichten](docs/SALDENEXPORT.md)
 - Verwaltung mit getrennten Admin-Rollen, manueller Benutzeranlage, Journal, Monatsauswertungen und Exporten
 
 ### Terminal vor der Anmeldung
@@ -43,7 +44,7 @@ Die Screenshots zeigen KoSTbar 40.1.0 mit fiktiven Beispieldaten. Die [Bedienung
 | Je Terminal | USB-NFC-Leser und Karten | ACS ACR1552U-M1 im PC/SC-Modus, mit kompatiblen NFC-Karten oder Anhängern |
 | Optional je Terminal | Gehäuse und Halteschiene | 3D-gedruckter Standfuß und Displaygehäuse. Druckprofil und Montage stehen in der [Hardware-Anleitung](docs/HARDWARE.md). |
 
-NAS, Terminals und der Admin-Rechner benötigen Netzwerkzugang, DNS und eine vertrauenswürdige HTTPS-Verbindung zum NAS. Die [Terminal-Anleitung](docs/TERMINALS.md) beschreibt auch WPA2-Enterprise mit PEAP/MSCHAPv2, RADIUS-Gerätekonten und Prüfung des RADIUS-Serverzertifikats.
+NAS, Terminals und der Admin-Rechner benötigen Netzwerkzugang, DNS und eine vertrauenswürdige HTTPS-Verbindung zum NAS. Die [Terminal-Anleitung](docs/TERMINALS.md) beschreibt auch WPA2-Enterprise mit PEAP/MSCHAPv2, RADIUS-Gerätekonten und Prüfung des RADIUS-Serverzertifikats. Ein abgeschottetes Terminal-Netz kann eine [lokale Zeitquelle ohne Internetzugang](docs/OFFLINE-BETRIEB.md) nutzen.
 
 ![Fotorealistische Visualisierung des KoSTbar-Terminals Pausenküche mit limettengrünem 3D-Druck-Gehäuse und USB-NFC-Leser](docs/images/terminal-render.jpg)
 
@@ -51,7 +52,7 @@ NAS, Terminals und der Admin-Rechner benötigen Netzwerkzugang, DNS und eine ver
 
 ## Installation
 
-Für bestehende Installationen beschreibt der [Update-Leitfaden für 40.1.0](docs/UPDATE-40.1.0.md) Sicherung, App-Wechsel, Abnahme und Saldenexport.
+Der [Update-Leitfaden für 41.0.0](docs/UPDATE-41.0.0.md) beschreibt den App-Wechsel und die Abnahme für bestehende Installationen.
 
 | | QNAP | Synology |
 | --- | --- | --- |
@@ -61,7 +62,7 @@ Für bestehende Installationen beschreibt der [Update-Leitfaden für 40.1.0](doc
 
 ### Neuinstallation
 
-Der stabile Stand 40.1.0 liegt auf `main`.
+Der stabile Stand 41.0.0 liegt auf `main`.
 
 1. Das [gemeinsame App-Image bauen](#app-image-bereitstellen).
 2. Nach der passenden NAS-Anleitung eine neue Konfiguration erzeugen. Der Beispiel-Projektname für Docker Compose ist `kostbar`. Bei einer zusätzlichen Instanz einen eigenen Projektnamen sowie passende Bind-Adressen, Ports und Proxy-Ziele verwenden.
@@ -72,29 +73,29 @@ Weitere Terminals legst du als Super-Admin unter **Verkauf → Verkaufspunkte** 
 
 ### App-Image bereitstellen
 
-Beide Deployment-Varianten verwenden standardmäßig das gemeinsame Image `kostbar-app:40.1.0`. Führe den Build im Hauptordner für die Architektur des Ziel-NAS aus. Für ein x86-64-NAS kann bei einem Build auf ARM beispielsweise `--platform linux/amd64` verwendet werden, sofern der Builder diese Zielplattform unterstützt.
+Beide Deployment-Varianten verwenden standardmäßig das gemeinsame Image `kostbar-app:41.0.0`. Führe den Build im Hauptordner für die Architektur des Ziel-NAS aus. Für ein x86-64-NAS kann bei einem Build auf ARM beispielsweise `--platform linux/amd64` verwendet werden, sofern der Builder diese Zielplattform unterstützt.
 
 ```bash
-docker build --pull -t kostbar-app:40.1.0 .
-docker image save -o kostbar-app-40.1.0.tar kostbar-app:40.1.0
+docker build --pull -t kostbar-app:41.0.0 .
+docker image save -o kostbar-app-41.0.0.tar kostbar-app:41.0.0
 ```
 
 Die Tar-Datei je Zielsystem einmal importieren. Für die Erstinstallation müssen auch `postgres:17-bookworm` und `caddy:2-alpine` lokal geladen oder erreichbar sein.
 
 ```bash
-sudo docker image load -i kostbar-app-40.1.0.tar
-sudo docker image inspect kostbar-app:40.1.0 --format '{{.Id}} {{.Os}}/{{.Architecture}}'
+sudo docker image load -i kostbar-app-41.0.0.tar
+sudo docker image inspect kostbar-app:41.0.0 --format '{{.Id}} {{.Os}}/{{.Architecture}}'
 ```
 
 Alternativ die Image-Referenz einer Registry als `KOSTBAR_APP_IMAGE` in der jeweiligen `.env` setzen und im NAS-Unterordner `sudo docker compose -p kostbar pull app` ausführen. Eine Referenz mit Digest legt den Build eindeutig fest.
 
 ### Upgrade einer bestehenden Installation
 
-Beim ersten Wechsel auf Schema 8 übernimmt Migration `catalog_categories_and_order` die Kategorien und die Sortierreihenfolge. Wer bereits RC3 mit Schema 8 betreibt, kann das stabile App-Image direkt einsetzen. [Update und Rückweg](docs/UPDATE-40.1.0.md)
+KoSTbar 41.0.0 verwendet Schema 8. Bei einer bestehenden 40.1.0-Installation oder RC3 mit Schema 8 genügt der App-Wechsel. Beim ersten Wechsel von Schema 7 übernimmt Migration `catalog_categories_and_order` die Kategorien und die Sortierreihenfolge. [Update und Rückweg](docs/UPDATE-41.0.0.md)
 
 ## Entwicklung und Lizenz
 
-- [Release Notes für 40.1.0](RELEASE-NOTES.md)
+- [Release Notes](RELEASE-NOTES.md)
 - [Isolierte Python-, PostgreSQL- und JavaScript-Tests](tests/README.md)
 - [Betrieb, Datensicherung und Abnahme](docs/BETRIEB.md)
 - [MIT-Lizenz](LICENSE). Die mitgelieferten Schriften Fraunces und Plus Jakarta Sans stehen unter der [SIL Open Font License 1.1](licenses/fonts/).

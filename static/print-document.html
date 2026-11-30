@@ -264,6 +264,7 @@ ul,ol{padding-left:14pt}
 .price-card li:last-child{border-bottom-color:transparent}
 .price-card li span{font-weight:600;overflow-wrap:anywhere}
 .price-card li strong{font-variant-numeric:tabular-nums;white-space:nowrap}
+.price-footer{margin-top:4mm;padding-top:2.5mm;border-top:.65pt solid var(--line);color:var(--muted);font-size:9pt;line-height:1.35;break-inside:avoid;overflow-wrap:anywhere}
 .price-list:not([data-density="wide"]) .price-card:last-child:nth-child(odd),
 .price-list[data-density="wide"] .price-card[data-wide]{grid-column:1/-1}
 .price-list:not([data-density="wide"]) .price-card:last-child:nth-child(odd) ul,
@@ -274,12 +275,22 @@ ul,ol{padding-left:14pt}
   --heading-size:31pt;--heading-pad:3.5mm;--gap:3mm;--card-pad:2.6mm;--label-size:13pt;--row-size:9.5pt;--row-pad:.61mm;
 }
 .price-list:is([data-density="dense"],[data-density="wide"]) .price-card h2 span{width:5.5mm;height:5.5mm}
+@media screen{
+  .price-list:not([data-price-measuring]) .sheet{
+    width:min(210mm,calc(100% - 24px));
+    min-height:min(297mm,calc((100vw - 24px) * 297 / 210));
+    padding:clamp(12px,6.5vw,14.1mm) clamp(12px,6.5vw,15mm) clamp(16px,6.5vw,15mm);
+  }
+}
 @media screen and (max-width:830px){
   .sheet{width:calc(100% - 20px);min-height:0;padding:26px}
   .document-text{column-count:1}
   .document-text:has(+ .print-footer){min-height:0}
   h1{font-size:clamp(24px,7vw,45px);line-height:1.22;overflow-wrap:anywhere}
   .logo{max-width:55%;height:auto}
+}
+@media screen and (max-width:520px){
+  .price-list:not([data-price-measuring]) .document-text{grid-template-columns:minmax(0,1fr)}
 }
 @page{size:A4 portrait;margin:14.1mm 14.46mm 15mm}
 @media print{
@@ -345,10 +356,13 @@ function fitPriceList(){
   const maxHeight=266*96/25.4;
   // Make the sheet measurable when print CSS is already active.
   document.body.dataset.priceFit='yes';
+  // Use the print width and omit the preview's page frame while measuring.
+  document.body.dataset.priceMeasuring='';
   const fits=['regular','compact','dense','wide'].some(density=>{
     document.body.dataset.density=density;
     return sheet.getBoundingClientRect().height<=maxHeight;
   });
+  delete document.body.dataset.priceMeasuring;
   document.body.dataset.priceFit=fits?'yes':'no';
   const warning='Das Sortiment passt auch im kompakten Layout nicht auf eine A4-Seite.';
   document.getElementById('price-status').textContent=fits?'DIN A4 · 1 Seite':warning;

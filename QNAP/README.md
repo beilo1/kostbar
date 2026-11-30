@@ -2,7 +2,7 @@
 
 Container Station und Docker Compose müssen vorhanden sein. Per SSH mit deinem Wartungskonto arbeiten. Für eine Neuinstallation **den gesamten Projektordner** nach `/share/docker/kostbar` kopieren. Darin müssen unter anderem `configure.py`, `compose.common.yml`, `pi/` und `QNAP/` liegen.
 
-Bei einer laufenden Installation den [Update-Ablauf mit Datensicherung und Rückweg](../docs/UPDATE-v40.1.md) verwenden. Die folgenden Schritte richten eine neue Instanz ein.
+Bei einer laufenden Installation den [Update-Ablauf mit Datensicherung und Rückweg](../docs/UPDATE-41.0.0.md) verwenden. Die folgenden Schritte richten eine neue Instanz ein.
 
 ## 0. Altinstallation entfernen
 
@@ -13,6 +13,8 @@ In diesem Setup liefert Caddy HTTPS direkt aus. Mit dem alten Caddy-Datenvolume 
 ## 1. Netzwerk vorbereiten
 
 Dem NAS die feste LAN-IP `192.168.3.110` zuweisen und den internen DNS-Eintrag `kostbar.internal.lan` auf diese IP setzen. Die eingerichteten Pis und der Admin-PC müssen den Namen auflösen und TCP **18443** erreichen. Die QNAP-Verwaltung kann ihren bisherigen Port behalten. `18443` muss auf dieser NAS-IP frei sein. DNS und HTTPS-Zugriff auch aus dem produktiven WPA-Enterprise-WLAN und dessen zugewiesenem VLAN prüfen.
+
+In einem abgeschotteten VLAN die [lokale Zeitquelle für die Terminals](../docs/OFFLINE-BETRIEB.md) einrichten und nach einem Neustart prüfen.
 
 ## 2. Konfiguration einmalig erzeugen
 
@@ -104,4 +106,4 @@ Das Dienstkonto ist erforderlich, weil `/etc/kaffeekasse-terminal` absichtlich `
 
 Danach [Betrieb und Abnahme](../docs/BETRIEB.md) durchführen. Das Docker-Datenvolume und Sicherungen müssen am tatsächlichen NAS-Speicherort in das gewünschte Verschlüsselungs- und Backupkonzept einbezogen sein.
 
-Den täglichen lokalen XLSX-Saldenexport und die 90-Tage-Bereinigung beschreibt [der Update-Leitfaden](../docs/UPDATE-40.1.0.md#4-täglichen-saldenexport-einrichten).
+Den täglichen lokalen XLSX-Saldenexport und die 90-Tage-Bereinigung beschreibt [die Anleitung für den Saldenexport](../docs/SALDENEXPORT.md#qnap).

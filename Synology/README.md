@@ -10,7 +10,7 @@ Bei gleicher Adresse kannst du die vorhandene DSM-Reverse-Proxy-Regel, die Zerti
 
 ## 1. Konfiguration erzeugen
 
-Bei einer laufenden Installation den [Update-Ablauf mit Datensicherung und Rückweg](../docs/UPDATE-v40.1.md) verwenden. Die folgenden Schritte richten eine neue Instanz ein.
+Bei einer laufenden Installation den [Update-Ablauf mit Datensicherung und Rückweg](../docs/UPDATE-41.0.0.md) verwenden. Die folgenden Schritte richten eine neue Instanz ein.
 
 ```bash
 cd /volume1/docker/kostbar
@@ -156,4 +156,4 @@ sudo -u kaffeekasse -- curl -fsS --max-time 10 \
 
 Den Test mit dem Dienstkonto ausführen; das Terminal-Verzeichnis bleibt geschützt. Abschließend [Betrieb und Abnahme](../docs/BETRIEB.md) durchführen.
 
-Den täglichen lokalen XLSX-Saldenexport und die 90-Tage-Bereinigung beschreibt [der Update-Leitfaden](../docs/UPDATE-40.1.0.md#4-täglichen-saldenexport-einrichten).
+Den täglichen lokalen XLSX-Saldenexport und die 90-Tage-Bereinigung beschreibt [die Anleitung für den Saldenexport](../docs/SALDENEXPORT.md#synology).

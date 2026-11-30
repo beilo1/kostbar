@@ -1,0 +1,22 @@
+services:
+  ntp:
+    image: kostbar-ntp:offline
+    pull_policy: never
+    restart: unless-stopped
+    cap_drop: [SYS_TIME]
+    healthcheck:
+      disable: true
+    ports:
+      - "${KOSTBAR_NTP_BIND_IP:?NAS-IP für NTP setzen}:123:123/udp"
+    entrypoint: ["/usr/sbin/chronyd"]
+    command:
+      - "-4"
+      - "-d"
+      - "-x"
+      - "-u"
+      - "root"
+      - "local stratum 10"
+      - "allow ${KOSTBAR_NTP_CLIENT_CIDR:?Terminal-IP oder Terminal-Subnetz für NTP setzen}"
+      - "cmdport 0"
+      - "bindcmdaddress /"
+      - "pidfile /tmp/kostbar-chronyd.pid"

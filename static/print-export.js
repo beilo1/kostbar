@@ -10,6 +10,9 @@ const documents = {
   prices: {title: 'Preisliste', filename: 'KoSTbar-Preisliste-A4.html'},
 };
 
+const priceNotice = 'Die Preise gelten bei direkter Barzahlung sowie bei Kauf und Zahlung am KoSTbar-Terminal. ' +
+  'Die Nutzung von KoSTbar ist freiwillig - es gelten die aktuelle Datenschutzerklärung und Nutzungshinweise.';
+
 export function termsPrintDate(version, now = new Date()) {
   const published = /^(\d{4})(\d{2})(\d{2})-[a-f0-9]{6}$/i.exec(version);
   if (published) return published.slice(1).join('-');
@@ -59,6 +62,8 @@ export function renderPrintDocument(template, {kind, text = '', date, projectQr,
   const note = draft ? '## Vor Veröffentlichung\nMarkierte Betreiberangaben ergänzen und mit der Fassung am Terminal abgleichen.' : contact;
   const content = formattedTerms(body).replace(/\[\s*EINTRAGEN\s*:[^\]<]*\]/gi,
     match => '<span class="placeholder">' + match + '</span>');
+  const policyFooter = note ? '<footer class="print-footer" data-editable contenteditable="plaintext-only">' +
+    formattedTerms(note) + '</footer>' : '';
   const values = {
     TITLE: esc(type.title),
     DATE: esc((draft ? 'Vorlage · ' : '') + standLabel(date)),
@@ -66,8 +71,7 @@ export function renderPrintDocument(template, {kind, text = '', date, projectQr,
     EDITABLE: prices ? '' : 'data-editable contenteditable="plaintext-only"',
     SITE: prices ? esc(terminal) : '',
     CONTENT: prices ? priceCards(products) : content,
-    FOOTER: note ? '<footer class="print-footer" data-editable contenteditable="plaintext-only">' +
-      formattedTerms(note) + '</footer>' : '',
+    FOOTER: prices ? `<footer class="price-footer">${esc(priceNotice)}</footer>` : policyFooter,
     PROJECT: kind === 'terms'
       ? projectNotice({print: true, qrSource: 'data:image/svg+xml,' + encodeURIComponent(projectQr)})
       : '',

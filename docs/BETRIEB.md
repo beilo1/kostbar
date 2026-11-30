@@ -127,9 +127,11 @@ In der Verwaltung unter **Nutzungshinweise** oder **Datenschutz** den Text und d
 
 Die heruntergeladene HTML-Datei im Browser öffnen. Logo und Schriften sind eingebettet. Text und Datum lassen sich anklicken und bei Bedarf direkt ändern. **HTML speichern** lädt eine Kopie mit den Änderungen herunter. **Drucken** öffnet die Druckvorschau für A4 im Hochformat. Im Browser lassen sich bei Bedarf Kopf- und Fußzeilen abschalten. Bei längeren Texten die Seitenaufteilung in der Vorschau prüfen. Änderungen an der HTML-Datei wirken nur auf diese Datei.
 
-Unter **Verkauf → Sortiment → Preisliste exportieren** den Verkaufspunkt und das Standdatum wählen. Die heruntergeladene HTML-Datei enthält das aktuelle Sortiment in derselben Reihenfolge wie am Terminal. Beim Öffnen passt die Druckfassung die Produktkarten an eine A4-Seite im Hochformat an. Falls das Sortiment selbst mit der kleinsten Schrift und den engsten Abständen zu groß ist, zeigt die Vorschau einen Hinweis und deaktiviert **Drucken**.
+Unter **Verkauf → Sortiment → Preisliste exportieren** den Verkaufspunkt und das Standdatum wählen. Die heruntergeladene HTML-Datei zeigt das Sortiment in derselben Reihenfolge wie am Terminal. In der Vorschau umgibt ein weißer Rand Titel, Produktkarten und den Hinweis zur Barzahlung und Terminalnutzung. Über **Drucken** die Vorschau öffnen und im Browser beziehungsweise PDF-Drucker **DIN A4 im Hochformat** auswählen. Die eingebettete Platzprüfung berücksichtigt die Fußzeile. Passt das Sortiment selbst in der kompaktesten Darstellung nicht auf eine Seite, zeigt die Vorschau einen Hinweis und deaktiviert **Drucken**.
 
 ## Backup und Wiederherstellung
+
+Der [tägliche XLSX-Saldenexport](SALDENEXPORT.md) liefert eine Saldenliste für die Abrechnung. Für eine Wiederherstellung der Kasse die unten beschriebene Datenbank- und Konfigurationssicherung verwenden.
 
 Pro Terminal ein technisches RADIUS-Konto verwenden. Nach einem Passwortwechsel oder einer Erneuerung der RADIUS-CA das WLAN-Profil nach der [Terminal-Anleitung](TERMINALS.md) aktualisieren und die automatische Anmeldung per Neustart prüfen. Bei Geräteverlust das zugehörige Konto sperren.
 

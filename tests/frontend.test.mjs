@@ -33,6 +33,9 @@ test('price export groups products like the kiosk without reordering or dropping
   assert.match(html, /&lt;Limo&gt;<\/span><strong>1,20\s€<\/strong>/);
   assert.deepEqual([...html.matchAll(/<li><span>(.*?)<\/span><strong>/g)].map(match => match[1]),
     ['Kaffee', '&lt;Limo&gt;', 'Chips', 'Hanuta']);
+  const notice = 'Die Preise gelten bei direkter Barzahlung sowie bei Kauf und Zahlung am KoSTbar-Terminal. ' +
+    'Die Nutzung von KoSTbar ist freiwillig - es gelten die aktuelle Datenschutzerklärung und Nutzungshinweise.';
+  assert.ok(html.includes(`<footer class="price-footer">${notice}</footer>`));
   assert.doesNotMatch(html.match(/<main\b[\s\S]*?<\/main>/)[0], /data-category="sweet"|Für direkte Barzahlung|contenteditable=/);
 });
 function section(source, start, end) {
